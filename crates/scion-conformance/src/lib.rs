@@ -4,6 +4,7 @@
 
 mod cluster;
 pub mod invariants;
+pub mod landbench;
 mod seed;
 mod support;
 
