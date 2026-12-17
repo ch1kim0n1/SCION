@@ -191,3 +191,48 @@ async fn flaky_failures_are_not_blamed_on_a_change() {
         Regression::OutOfRange
     );
 }
+
+/// T15: renames and copies are recovered from a real diff.
+#[tokio::test]
+async fn renames_and_copies_between_revisions() {
+    use scion_agents::renames::{Options, PairKind, detect};
+    let c = cluster().await;
+    let r = repo(&c, "alice").await;
+    let body: String = (0..40).map(|i| format!("fn f{i}() {{}}\n")).collect();
+    let a = land_files(
+        &r,
+        &[("src/old.rs", body.as_str()), ("src/keep.rs", "keep\n")],
+    )
+    .await;
+    let mut edited = body.clone();
+    edited.push_str("fn extra() {}\n");
+    let b = r
+        .commit(
+            &a,
+            &[
+                ("src/old.rs".into(), None),
+                ("src/new.rs".into(), Some(edited.into_bytes())),
+                ("src/keep_copy.rs".into(), Some(b"keep\n".to_vec())),
+                ("src/keep.rs".into(), Some(b"keep\nchanged\n".to_vec())),
+            ],
+            "Alice <a@x>",
+            "move and copy",
+        )
+        .await
+        .unwrap();
+    let d = detect(&r, &a, &b, Options::default()).await.unwrap();
+    let got: Vec<(&str, &str, PairKind)> = d
+        .pairs
+        .iter()
+        .map(|p| (p.from.as_str(), p.to.as_str(), p.kind))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("src/keep.rs", "src/keep_copy.rs", PairKind::Copy),
+            ("src/old.rs", "src/new.rs", PairKind::Rename),
+        ]
+    );
+    assert!(d.added.is_empty() && d.deleted.is_empty(), "{d:?}");
+    assert_eq!(d.modified, ["src/keep.rs"]);
+}
