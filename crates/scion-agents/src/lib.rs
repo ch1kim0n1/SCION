@@ -9,6 +9,7 @@
 //! - [`ci`]: CI checks keyed by immutable revision and configuration, and the deployable gate.
 //! - [`affected`]: affected-package builds and combined-tree checks for clean merges that break.
 //! - [`ops`]: helpers over the `scion.v1` write and query APIs.
+//! - [`regress`]: regression bisection with flake detection and compensating reverts.
 //! - [`board`]: ordered project and task messages with acknowledgements, and architectural
 //!   decisions whose supersession triggers replanning.
 #![warn(missing_docs)]
@@ -19,6 +20,7 @@ pub mod ci;
 pub mod coord;
 pub mod journal;
 pub mod ops;
+pub mod regress;
 
 pub use board::{Board, Message, MessageKind, Post};
 pub use coord::{
