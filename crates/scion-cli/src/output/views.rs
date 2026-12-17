@@ -380,6 +380,61 @@ pub struct RedactData {
     pub purged: bool,
 }
 
+/// One required check of a land gate.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct ReviewCheck {
+    /// Check name.
+    pub check: String,
+    /// `passed`, `failed` or `missing`.
+    pub state: String,
+    /// Principal whose result counts (empty when missing).
+    pub reporter: String,
+    /// Link or note.
+    pub detail: String,
+}
+
+/// One reviewer's latest verdict.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct ReviewApproval {
+    /// Reviewer.
+    pub approver: String,
+    /// Approve (true) or request changes (false).
+    pub approve: bool,
+    /// Comment.
+    pub comment: String,
+    /// False for authors and principals no longer allowed to approve.
+    pub counted: bool,
+}
+
+/// `scion review`: the land gate of a change on a ref.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct ReviewData {
+    /// The ref.
+    #[serde(rename = "ref")]
+    pub ref_name: String,
+    /// The reviewed revision.
+    pub head: String,
+    /// What this invocation recorded: `approve`, `request-changes`, `check`, or empty.
+    pub recorded: String,
+    /// The ref has a gate.
+    pub gated: bool,
+    /// Landing `head` now would pass the gate.
+    pub satisfied: bool,
+    /// Tree the checks are bound to (the fast-forward result).
+    pub tree: String,
+    /// Required checks.
+    pub checks: Vec<ReviewCheck>,
+    /// Reviewer verdicts.
+    pub approvals: Vec<ReviewApproval>,
+    /// Approvals required.
+    pub required_approvals: u32,
+    /// Why the gate is not satisfied.
+    pub problems: Vec<String>,
+}
+
 /// Error envelope (`scion.cli.error.v1`), printed on stdout under `--json` when a command
 /// fails (PLAN 6.15).
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]

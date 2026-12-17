@@ -394,3 +394,113 @@ async fn revoked_reporters_and_bypasses_are_rejected_and_ungated_refs_are_unchan
     // `d` is already on dev: nothing to evaluate, and no gate either way.
     assert!(g.map(|g| !g.into_inner().gated).unwrap_or(true));
 }
+
+/// T12: `scion review` shows the gate, records approvals and checks, and lands nothing.
+#[tokio::test]
+async fn review_command_reports_and_records_evidence() {
+    let h = Harness::start(false).await;
+    h.cluster.set_policy(GATED_ACL).unwrap();
+    let alice_env = h.env_as("alice");
+    let bob_env = h.env_as("bob");
+    let mut ci_env = h.env_anon();
+    ci_env
+        .0
+        .insert("SCION_TOKEN".into(), h.cluster.token_for(&svc("ci")));
+    let wc = h.path("wc");
+    let wcs = wc.to_str().unwrap();
+    assert_eq!(scion(&alice_env, &["checkout", "main", wcs]).await.code, 0);
+    std::fs::write(wc.join("review.txt"), b"v1\n").unwrap();
+    let c = scion(
+        &alice_env,
+        &["-C", wcs, "--json", "commit", "-m", "review me"],
+    )
+    .await;
+    assert_eq!(c.code, 0, "{}", c.stderr);
+    let head = c.json()["data"]["changeset"].as_str().unwrap().to_owned();
+    let main_before = h.main_head().await;
+
+    let s = scion(&alice_env, &["--json", "review", &head]).await;
+    assert_eq!(s.code, 0, "{}", s.stderr);
+    let d = &s.json()["data"];
+    assert_eq!(d["gated"], true);
+    assert_eq!(d["satisfied"], false);
+    assert_eq!(d["recorded"], "");
+    assert_eq!(d["checks"][0]["state"], "missing");
+
+    // Usage: a check needs a verdict; approve and check are exclusive.
+    assert_eq!(
+        scion(&ci_env, &["review", &head, "--check", "ci/test"])
+            .await
+            .code,
+        2
+    );
+    assert_eq!(
+        scion(
+            &bob_env,
+            &[
+                "review",
+                &head,
+                "--approve",
+                "--check",
+                "ci/test",
+                "--passed"
+            ]
+        )
+        .await
+        .code,
+        2
+    );
+    // Policy still applies: alice cannot report checks.
+    let r = scion(
+        &alice_env,
+        &["review", &head, "--check", "ci/test", "--passed"],
+    )
+    .await;
+    assert_ne!(r.code, 0);
+
+    for check in ["ci/test", "ci/lint"] {
+        let r = scion(
+            &ci_env,
+            &[
+                "review",
+                &head,
+                "--check",
+                check,
+                "--passed",
+                "--detail",
+                "https://ci/1",
+            ],
+        )
+        .await;
+        assert_eq!(r.code, 0, "{}", r.stderr);
+    }
+    let r = scion(
+        &bob_env,
+        &["review", &head, "--request-changes", "--comment", "nit"],
+    )
+    .await;
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(r.text().contains("blocked"), "{}", r.text());
+    assert!(r.text().contains("requested changes"), "{}", r.text());
+    let r = scion(
+        &bob_env,
+        &["--json", "review", &head, "--approve", "--comment", "lgtm"],
+    )
+    .await;
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let d = &r.json()["data"];
+    assert_eq!(d["recorded"], "approve");
+    assert_eq!(d["satisfied"], true, "{d}");
+    assert_eq!(d["checks"][0]["reporter"], "service:ci");
+    assert_eq!(h.main_head().await, main_before, "review never lands");
+
+    let l = scion(&alice_env, &["-C", wcs, "land", "--ref", "main"]).await;
+    assert_eq!(l.code, 0, "{}", l.stderr);
+    // An ungated ref reports as such.
+    let r = scion(&alice_env, &["review", &head, "--ref", "dev"]).await;
+    assert!(
+        r.text().contains("not gated") || r.code != 0,
+        "{}",
+        r.text()
+    );
+}

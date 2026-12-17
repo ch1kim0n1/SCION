@@ -1,0 +1,152 @@
+{
+  "$defs": {
+    "ReviewApproval": {
+      "additionalProperties": false,
+      "description": "One reviewer's latest verdict.",
+      "properties": {
+        "approve": {
+          "description": "Approve (true) or request changes (false).",
+          "type": "boolean"
+        },
+        "approver": {
+          "description": "Reviewer.",
+          "type": "string"
+        },
+        "comment": {
+          "description": "Comment.",
+          "type": "string"
+        },
+        "counted": {
+          "description": "False for authors and principals no longer allowed to approve.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "approver",
+        "approve",
+        "comment",
+        "counted"
+      ],
+      "type": "object"
+    },
+    "ReviewCheck": {
+      "additionalProperties": false,
+      "description": "One required check of a land gate.",
+      "properties": {
+        "check": {
+          "description": "Check name.",
+          "type": "string"
+        },
+        "detail": {
+          "description": "Link or note.",
+          "type": "string"
+        },
+        "reporter": {
+          "description": "Principal whose result counts (empty when missing).",
+          "type": "string"
+        },
+        "state": {
+          "description": "`passed`, `failed` or `missing`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "check",
+        "state",
+        "reporter",
+        "detail"
+      ],
+      "type": "object"
+    },
+    "ReviewData": {
+      "additionalProperties": false,
+      "description": "`scion review`: the land gate of a change on a ref.",
+      "properties": {
+        "approvals": {
+          "description": "Reviewer verdicts.",
+          "items": {
+            "$ref": "#/$defs/ReviewApproval"
+          },
+          "type": "array"
+        },
+        "checks": {
+          "description": "Required checks.",
+          "items": {
+            "$ref": "#/$defs/ReviewCheck"
+          },
+          "type": "array"
+        },
+        "gated": {
+          "description": "The ref has a gate.",
+          "type": "boolean"
+        },
+        "head": {
+          "description": "The reviewed revision.",
+          "type": "string"
+        },
+        "problems": {
+          "description": "Why the gate is not satisfied.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "recorded": {
+          "description": "What this invocation recorded: `approve`, `request-changes`, `check`, or empty.",
+          "type": "string"
+        },
+        "ref": {
+          "description": "The ref.",
+          "type": "string"
+        },
+        "required_approvals": {
+          "description": "Approvals required.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "satisfied": {
+          "description": "Landing `head` now would pass the gate.",
+          "type": "boolean"
+        },
+        "tree": {
+          "description": "Tree the checks are bound to (the fast-forward result).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ref",
+        "head",
+        "recorded",
+        "gated",
+        "satisfied",
+        "tree",
+        "checks",
+        "approvals",
+        "required_approvals",
+        "problems"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "`scion review --json` output envelope (SPEC 11.8; PLAN 6.15).",
+  "properties": {
+    "data": {
+      "$ref": "#/$defs/ReviewData",
+      "description": "Command-specific payload."
+    },
+    "schema": {
+      "const": "scion.cli.review.v1",
+      "description": "Schema identifier.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema",
+    "data"
+  ],
+  "title": "scion.cli.review.v1",
+  "type": "object"
+}

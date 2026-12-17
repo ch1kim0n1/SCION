@@ -444,6 +444,8 @@ pub async fn scripted_session(h: &Harness, json: bool) -> Vec<Step> {
         0,
         ["redact", "--object", &blob, "--reason", "smoke"]
     );
+    // The default policy has no gate: review reports it ungated.
+    step!("review", "review", &alice, 0, ["review", "main"]);
     step!(
         "cat-missing",
         "error",

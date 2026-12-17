@@ -96,6 +96,9 @@ pub(crate) enum Cmd {
     Cat(CatArgs),
     /// Redact objects (admin).
     Redact(RedactArgs),
+    /// Show a change's review and CI gate on a ref; approve, request changes or report a
+    /// check.
+    Review(ReviewArgs),
 }
 
 impl Cmd {
@@ -119,6 +122,7 @@ impl Cmd {
             Cmd::Show(_) => "show",
             Cmd::Cat(_) => "cat",
             Cmd::Redact(_) => "redact",
+            Cmd::Review(_) => "review",
         }
     }
 }
@@ -337,4 +341,35 @@ mod tests {
         assert!(help.contains("Exit codes:"), "{help}");
         assert!(help.contains("4  refused because of dirty files"), "{help}");
     }
+}
+
+#[derive(Args, Debug)]
+#[command(group(ArgGroup::new("verdict").args(["approve", "request_changes"])))]
+pub(crate) struct ReviewArgs {
+    /// The stack head to review (approvals) or the candidate revision (checks).
+    pub rev: String,
+    /// The protected ref.
+    #[arg(long = "ref", default_value = "main", value_name = "REF")]
+    pub ref_name: String,
+    /// Approve the change's current content.
+    #[arg(long)]
+    pub approve: bool,
+    /// Request changes: blocks landing until this reviewer approves.
+    #[arg(long)]
+    pub request_changes: bool,
+    /// Comment recorded with the approval or request.
+    #[arg(long, default_value = "")]
+    pub comment: String,
+    /// Report check NAME on REV's tree (requires --passed or --failed).
+    #[arg(long, value_name = "NAME", conflicts_with = "verdict")]
+    pub check: Option<String>,
+    /// The reported check passed.
+    #[arg(long, requires = "check", conflicts_with = "failed")]
+    pub passed: bool,
+    /// The reported check failed.
+    #[arg(long, requires = "check")]
+    pub failed: bool,
+    /// Link or note recorded with the check.
+    #[arg(long, default_value = "", requires = "check")]
+    pub detail: String,
 }
