@@ -9,7 +9,7 @@ use crate::app::AppContext;
 use crate::authz::PolicyLandAuthzSource;
 use crate::context::caller;
 use crate::errors::{StatusExt, to_status};
-use scion_core::{ErrorCode, Principal, ScionError};
+use scion_core::{ErrorCode, ErrorPayload, Principal, ScionError};
 use scion_history::{LandAuthorizerSource, UpdateRefRequest};
 use scion_object::RefName;
 use scion_policy::AdminPerm;
@@ -90,6 +90,39 @@ pub async fn update_ref(
         f.changeset_id = Some(new_target.to_text());
     });
     let authz = PolicyLandAuthzSource::new(ctx.policy.clone(), who.clone()).current();
+    // Protected refs: UpdateRef may not bypass the land gate. The exact new target must carry
+    // the evidence a land would need; non-fast-forward moves are refused outright.
+    if ctx.policy.current().land_gate(&name).is_some() {
+        if m.allow_non_fast_forward {
+            return Err(to_status(
+                &ScionError::new(
+                    ErrorCode::PermissionDenied,
+                    format!("ref {} is protected by a land gate", name.as_str()),
+                )
+                .with_payload(ErrorPayload::Subcode(
+                    crate::gate::SUBCODE_LAND_GATE.to_owned(),
+                )),
+            ));
+        }
+        let (ev, _, _) = crate::gate::evaluate_head(ctx, &name, &new_target)
+            .await
+            .map_status()?;
+        if !ev.satisfied() {
+            return Err(to_status(
+                &ScionError::new(
+                    ErrorCode::PermissionDenied,
+                    format!(
+                        "update of {} refused by its gate: {}",
+                        name.as_str(),
+                        ev.problems.join("; ")
+                    ),
+                )
+                .with_payload(ErrorPayload::Subcode(
+                    crate::gate::SUBCODE_LAND_GATE.to_owned(),
+                )),
+            ));
+        }
+    }
     let row = ctx
         .history
         .update_ref(

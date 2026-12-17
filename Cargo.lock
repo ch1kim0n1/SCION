@@ -4163,6 +4163,7 @@ name = "scion-conformance"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "blake3",
  "bytes",
  "futures",
  "parking_lot",
@@ -4193,6 +4194,7 @@ dependencies = [
  "scion-store-s3",
  "scion-testkit",
  "scion-wc",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",
@@ -4472,6 +4474,7 @@ dependencies = [
  "anyhow",
  "arc-swap",
  "async-trait",
+ "blake3",
  "bytes",
  "dashmap",
  "futures",

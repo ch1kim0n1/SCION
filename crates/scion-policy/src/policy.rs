@@ -116,6 +116,26 @@ struct PathRule {
 struct RefRule {
     update: Grant,
     force: Grant,
+    /// Landing gate (protected refs); `None` keeps ungated behavior.
+    gate: Option<GateRule>,
+}
+
+/// Evidence a land onto a protected ref requires.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct GateRule {
+    checks: Vec<String>,
+    reporters: Grant,
+    approvals: u32,
+    approvers: Grant,
+}
+
+/// What a land onto a protected ref requires (see [`Policy::land_gate`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LandGateRule {
+    /// Check names that must have passed on the exact tree being landed.
+    pub required_checks: Vec<String>,
+    /// Distinct approvals of the landed content required, excluding its authors.
+    pub required_approvals: u32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -177,6 +197,14 @@ struct RawRefRule {
     update: Vec<String>,
     #[serde(default)]
     force: Vec<String>,
+    #[serde(default)]
+    required_checks: Vec<String>,
+    #[serde(default)]
+    check_reporters: Vec<String>,
+    #[serde(default)]
+    required_approvals: u32,
+    #[serde(default)]
+    approvers: Vec<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -428,6 +456,17 @@ impl Canon {
     fn grant(&mut self, g: &Grant) {
         self.members(&g.written);
     }
+    fn gate(&mut self, g: Option<&GateRule>) {
+        let Some(g) = g else { return };
+        self.tag(b'Q');
+        self.count(g.checks.len());
+        for c in &g.checks {
+            self.bytes(c.as_bytes());
+        }
+        self.grant(&g.reporters);
+        self.count(g.approvals as usize);
+        self.grant(&g.approvers);
+    }
     fn opt_grant(&mut self, g: &Option<Grant>) {
         match g {
             None => self.tag(0),
@@ -441,6 +480,7 @@ impl Canon {
 
 impl Policy {
     fn compute_epoch(&self) -> u64 {
+        // Ungated rules hash exactly as before gates existed, so their epochs are unchanged.
         let mut c = Canon(Vec::new());
         c.bytes(b"scion-acl-v1");
         c.tag(b'G');
@@ -462,6 +502,7 @@ impl Policy {
             c.bytes(name.as_bytes());
             c.grant(&r.update);
             c.grant(&r.force);
+            c.gate(r.gate.as_ref());
         }
         c.tag(b'*');
         c.count(self.ref_patterns.len());
@@ -469,6 +510,7 @@ impl Policy {
             c.bytes(prefix.as_bytes());
             c.grant(&r.update);
             c.grant(&r.force);
+            c.gate(r.gate.as_ref());
         }
         c.tag(b'A');
         c.grant(&self.admin.redact);
@@ -544,9 +586,43 @@ impl Policy {
         let mut ref_exact = BTreeMap::new();
         let mut ref_patterns = BTreeMap::new();
         for (key, r) in &raw.refs {
+            let gate = if r.required_checks.is_empty() && r.required_approvals == 0 {
+                if !r.check_reporters.is_empty() || !r.approvers.is_empty() {
+                    return Err(PolicyError::BadGate(format!(
+                        "{key}: check_reporters/approvers without required_checks/required_approvals"
+                    )));
+                }
+                None
+            } else {
+                let mut checks = r.required_checks.clone();
+                checks.sort();
+                checks.dedup();
+                if checks.iter().any(|c| c.is_empty() || c.len() > 255) {
+                    return Err(PolicyError::BadGate(format!(
+                        "{key}: empty or long check name"
+                    )));
+                }
+                if !checks.is_empty() && r.check_reporters.is_empty() {
+                    return Err(PolicyError::BadGate(format!(
+                        "{key}: required_checks needs check_reporters"
+                    )));
+                }
+                if r.required_approvals > 0 && r.approvers.is_empty() {
+                    return Err(PolicyError::BadGate(format!(
+                        "{key}: required_approvals needs approvers"
+                    )));
+                }
+                Some(GateRule {
+                    checks,
+                    reporters: make_grant(&r.check_reporters, &closure)?,
+                    approvals: r.required_approvals,
+                    approvers: make_grant(&r.approvers, &closure)?,
+                })
+            };
             let rule = RefRule {
                 update: make_grant(&r.update, &closure)?,
                 force: make_grant(&r.force, &closure)?,
+                gate,
             };
             let dup = match parse_ref_key(key)? {
                 RefKey::Exact(n) => ref_exact.insert(n, rule).is_some(),
@@ -652,6 +728,31 @@ impl Policy {
         self.ref_rule(name).is_some_and(|r| r.force.allows(p))
     }
 
+    /// The landing gate of ref `r` (exact name beats patterns, as for `update`), or `None`
+    /// when lands onto it need no checks or approvals.
+    pub fn land_gate(&self, r: &RefName) -> Option<LandGateRule> {
+        self.ref_rule(r.as_str())
+            .and_then(|rule| rule.gate.as_ref())
+            .map(|g| LandGateRule {
+                required_checks: g.checks.clone(),
+                required_approvals: g.approvals,
+            })
+    }
+
+    /// May `p` record check results for lands onto ref `r`?
+    pub fn can_report_checks(&self, p: &Principal, r: &RefName) -> bool {
+        self.ref_rule(r.as_str())
+            .and_then(|rule| rule.gate.as_ref())
+            .is_some_and(|g| g.reporters.allows(p))
+    }
+
+    /// May `p` approve content landing onto ref `r`?
+    pub fn can_approve(&self, p: &Principal, r: &RefName) -> bool {
+        self.ref_rule(r.as_str())
+            .and_then(|rule| rule.gate.as_ref())
+            .is_some_and(|g| g.approvers.allows(p))
+    }
+
     /// Longest matching read rule grants `p` (SPEC 6.2, 12.4).
     pub fn can_read(&self, p: &Principal, path: &RepoPath) -> bool {
         self.can_read_bytes(p, path.as_bytes())
@@ -713,6 +814,7 @@ impl Policy {
             RefRule {
                 update: Grant::anyone(),
                 force: Grant::anyone(),
+                gate: None,
             },
         );
         let mut p = Policy {

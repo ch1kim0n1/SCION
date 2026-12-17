@@ -240,12 +240,28 @@ pub async fn merge(
 struct CountingSource {
     inner: PolicyLandAuthzSource,
     attempts: AtomicU32,
+    ctx: Arc<AppContext>,
+    who: Principal,
+    ref_name: RefName,
+    head: ObjectId,
 }
 
 impl LandAuthorizerSource for CountingSource {
     fn current(&self) -> Arc<dyn LandAuthorizer> {
         self.attempts.fetch_add(1, Ordering::Relaxed);
         self.inner.current()
+    }
+
+    /// The protected-ref gate under the live policy (re-read every attempt).
+    fn gate(&self) -> Option<Arc<dyn scion_history::LandGate>> {
+        let policy = self.ctx.policy.current();
+        policy.land_gate(&self.ref_name)?;
+        Some(Arc::new(crate::gate::PolicyLandGate {
+            ctx: self.ctx.clone(),
+            policy,
+            who: self.who.clone(),
+            head: self.head,
+        }))
     }
 }
 
@@ -275,6 +291,10 @@ pub async fn land(
     let source = CountingSource {
         inner: PolicyLandAuthzSource::new(ctx.policy.clone(), who.clone()),
         attempts: AtomicU32::new(0),
+        ctx: ctx.clone(),
+        who: who.clone(),
+        ref_name: ref_name.clone(),
+        head,
     };
     let result = ctx
         .history
@@ -301,5 +321,88 @@ pub async fn land(
         target: id_bytes(&result.target),
         version: result.version,
         landed: result.landed.iter().map(landed_to_proto).collect(),
+    }))
+}
+
+/// `WriteService.RecordCheck` (implementation-defined land gates): a check result bound to the
+/// root tree of `revision`. Requires `check_reporters` on the ref's gate.
+pub async fn record_check(
+    ctx: &Arc<AppContext>,
+    req: Request<v1::RecordCheckRequest>,
+) -> Result<Response<v1::RecordEvidenceResponse>, Status> {
+    let who = caller(&req)?.principal;
+    let m = req.get_ref();
+    let r = required_ref(&m.r#ref, "ref")?;
+    let rev: ObjectId = required_id(&m.revision, "revision").map_status()?;
+    let (tree, index) =
+        crate::gate::record_check(ctx, &who, &r, &rev, &m.check, m.passed, &m.detail)
+            .await
+            .map_status()?;
+    Ok(Response::new(v1::RecordEvidenceResponse {
+        subject: id_bytes(&tree),
+        index,
+    }))
+}
+
+/// `WriteService.RecordApproval`: approve (or request changes on) the content of the stack
+/// ending at `head`. Requires `approvers` on the ref's gate.
+pub async fn record_approval(
+    ctx: &Arc<AppContext>,
+    req: Request<v1::RecordApprovalRequest>,
+) -> Result<Response<v1::RecordEvidenceResponse>, Status> {
+    let who = caller(&req)?.principal;
+    let m = req.get_ref();
+    let r = required_ref(&m.r#ref, "ref")?;
+    let head: ObjectId = required_id(&m.head, "head").map_status()?;
+    let (key, index) = crate::gate::record_approval(ctx, &who, &r, &head, m.approve, &m.comment)
+        .await
+        .map_status()?;
+    Ok(Response::new(v1::RecordEvidenceResponse {
+        subject: key.to_vec(),
+        index,
+    }))
+}
+
+/// `WriteService.GetLandGate`: the gate's state for landing `head` as a fast-forward. Needs
+/// read access to the repository.
+pub async fn get_land_gate(
+    ctx: &Arc<AppContext>,
+    req: Request<v1::GetLandGateRequest>,
+) -> Result<Response<v1::GetLandGateResponse>, Status> {
+    let who = caller(&req)?.principal;
+    require_repo_read(ctx, &who)?;
+    let m = req.get_ref();
+    let r = required_ref(&m.r#ref, "ref")?;
+    let head: ObjectId = required_id(&m.head, "head").map_status()?;
+    let (ev, tree, key) = crate::gate::evaluate_head(ctx, &r, &head)
+        .await
+        .map_status()?;
+    Ok(Response::new(v1::GetLandGateResponse {
+        gated: ev.gated,
+        satisfied: ev.satisfied(),
+        checks: ev
+            .checks
+            .iter()
+            .map(|c| v1::GateCheck {
+                check: c.check.clone(),
+                state: c.state.into(),
+                reporter: c.reporter.clone(),
+                detail: c.detail.clone(),
+            })
+            .collect(),
+        approvals: ev
+            .approvals
+            .iter()
+            .map(|a| v1::GateApproval {
+                approver: a.approver.clone(),
+                approve: a.approve,
+                comment: a.comment.clone(),
+                counted: a.counted,
+            })
+            .collect(),
+        required_approvals: ev.required_approvals,
+        problems: ev.problems,
+        tree: id_bytes(&tree),
+        content_key: key.to_vec(),
     }))
 }

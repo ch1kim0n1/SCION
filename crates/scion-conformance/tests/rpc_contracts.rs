@@ -1652,6 +1652,89 @@ async fn case_land(env: &Env, via: Via) {
     env.unknown_fields_ok(via, "Land", body, "alice").await;
 }
 
+/// Land-gate RPCs on the default (ungated) policy: evidence for an ungated ref is
+/// INVALID_ARGUMENT/land_gate, the gate status reads as ungated, and a missing head is
+/// NOT_FOUND. The gated behavior is covered by `scion-cli/tests/cli_gate.rs`.
+async fn case_land_gate(env: &Env, via: Via, method: &str) {
+    let t = tier_of(via, method);
+    let alice = env.client(via, "alice").await;
+    let main = env.main().await;
+    let cs = put(
+        env,
+        &main,
+        &format!("w/{}/gate-{method}.txt", via.as_str()),
+        b"g\n",
+        cid(
+            via,
+            match method {
+                "RecordCheck" => 190,
+                "RecordApproval" => 191,
+                _ => 192,
+            },
+        ),
+    )
+    .await;
+    let missing = ObjectId::hash_encoded(Kind::Changeset, b"gate");
+    match method {
+        "RecordCheck" => {
+            let req = |rev: &ObjectId| v1::RecordCheckRequest {
+                r#ref: "main".into(),
+                revision: idb(rev),
+                check: "ci/test".into(),
+                passed: true,
+                detail: String::new(),
+            };
+            check_err(
+                &alice.write().record_check(req(&cs)).await.unwrap_err(),
+                ErrorCode::InvalidArgument,
+                Some("land_gate"),
+                t,
+                "RecordCheck on an ungated ref",
+            );
+        }
+        "RecordApproval" => {
+            let req = v1::RecordApprovalRequest {
+                r#ref: "main".into(),
+                head: idb(&cs),
+                approve: true,
+                comment: String::new(),
+            };
+            check_err(
+                &alice.write().record_approval(req).await.unwrap_err(),
+                ErrorCode::InvalidArgument,
+                Some("land_gate"),
+                t,
+                "RecordApproval on an ungated ref",
+            );
+        }
+        _ => {
+            let req = |h: &ObjectId| v1::GetLandGateRequest {
+                r#ref: "main".into(),
+                head: idb(h),
+            };
+            let r = ok(
+                alice.write().get_land_gate(req(&cs)).await,
+                t,
+                "GetLandGate",
+            );
+            assert!(!r.gated && r.satisfied && r.problems.is_empty());
+            check_err(
+                &alice
+                    .write()
+                    .get_land_gate(req(&missing))
+                    .await
+                    .unwrap_err(),
+                ErrorCode::NotFound,
+                None,
+                t,
+                "GetLandGate missing head",
+            );
+            env.unknown_fields_ok(via, method, req(&cs).encode_to_vec(), "alice")
+                .await;
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------------------
 // Cases: RefService.
 // ---------------------------------------------------------------------------------------
@@ -2300,6 +2383,7 @@ async fn run_case(env: &Env, method: &str, via: Via) -> bool {
         "Rebase" => case_rebase(env, via).await,
         "Merge" => case_merge(env, via).await,
         "Land" => case_land(env, via).await,
+        "RecordCheck" | "RecordApproval" | "GetLandGate" => case_land_gate(env, via, method).await,
         "UpdateRef" => case_update_ref(env, via).await,
         "CreateRef" => case_create_ref(env, via).await,
         "DeleteRef" => case_delete_ref(env, via).await,
@@ -2334,6 +2418,9 @@ const REQUIRED_FIELDS: &[&str] = &[
     "Rebase",
     "Merge",
     "Land",
+    "RecordCheck",
+    "RecordApproval",
+    "GetLandGate",
     "UpdateRef",
     "CreateRef",
     "DeleteRef",
@@ -2389,6 +2476,9 @@ fn every_descriptor_rpc_has_a_contract_case() {
         "Rebase",
         "Merge",
         "Land",
+        "RecordCheck",
+        "RecordApproval",
+        "GetLandGate",
         "UpdateRef",
         "CreateRef",
         "DeleteRef",

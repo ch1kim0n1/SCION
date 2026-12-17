@@ -7,6 +7,7 @@
 
 pub mod authz;
 pub mod context;
+pub mod gate;
 pub mod grpc;
 pub mod handlers;
 

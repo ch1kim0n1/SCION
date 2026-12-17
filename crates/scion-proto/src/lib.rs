@@ -71,7 +71,7 @@ mod tests {
                 ("ObjectService", 4),
                 ("QueryService", 10),
                 ("RefService", 4),
-                ("WriteService", 5),
+                ("WriteService", 8),
             ]
         );
     }

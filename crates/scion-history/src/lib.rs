@@ -29,7 +29,7 @@ pub use graph_compute::{compute_commit_graph, compute_fp_merges};
 pub use history::History;
 pub use hooks::{
     AllowAll, EagerHook, EagerInput, LandAttemptOutcome, LandAuthorizer, LandAuthorizerSource,
-    LandObserver, NoEager, NoopLandObserver, Rebaser, WriteAuthorizer,
+    LandGate, LandObserver, NoEager, NoopLandObserver, Rebaser, WriteAuthorizer,
 };
 pub use types::{
     Applied, ChangesetRecord, CreateRequest, Created, FileChange, LandRequest, LandResult,

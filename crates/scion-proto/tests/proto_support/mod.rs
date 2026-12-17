@@ -219,6 +219,26 @@ impl WriteService for MiniWrite {
     ) -> Result<Response<v1::LandResponse>, Status> {
         Err(Status::unimplemented("test"))
     }
+    async fn record_check(
+        &self,
+        _r: Request<v1::RecordCheckRequest>,
+    ) -> Result<Response<v1::RecordEvidenceResponse>, Status> {
+        Err(Status::unimplemented("test"))
+    }
+
+    async fn record_approval(
+        &self,
+        _r: Request<v1::RecordApprovalRequest>,
+    ) -> Result<Response<v1::RecordEvidenceResponse>, Status> {
+        Err(Status::unimplemented("test"))
+    }
+
+    async fn get_land_gate(
+        &self,
+        _r: Request<v1::GetLandGateRequest>,
+    ) -> Result<Response<v1::GetLandGateResponse>, Status> {
+        Err(Status::unimplemented("test"))
+    }
 }
 
 /// A running test server.

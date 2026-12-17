@@ -32,6 +32,9 @@ pub enum PolicyError {
     /// A malformed ref pattern.
     #[error("bad ref pattern {0}")]
     BadRefPattern(String),
+    /// An invalid landing gate on a ref rule.
+    #[error("bad land gate {0}")]
+    BadGate(String),
     /// The file could not be read.
     #[error("policy io: {0}")]
     Io(String),

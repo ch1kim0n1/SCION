@@ -66,6 +66,7 @@ arc-swap = { workspace = true }
 uuid = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
+blake3 = { workspace = true }
 zstd = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

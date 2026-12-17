@@ -171,6 +171,27 @@ impl v1::write_service_server::WriteService for GrpcServices {
     ) -> Result<Response<v1::LandResponse>, Status> {
         handlers::write::land(&self.ctx, request).await
     }
+
+    async fn record_check(
+        &self,
+        request: Request<v1::RecordCheckRequest>,
+    ) -> Result<Response<v1::RecordEvidenceResponse>, Status> {
+        handlers::write::record_check(&self.ctx, request).await
+    }
+
+    async fn record_approval(
+        &self,
+        request: Request<v1::RecordApprovalRequest>,
+    ) -> Result<Response<v1::RecordEvidenceResponse>, Status> {
+        handlers::write::record_approval(&self.ctx, request).await
+    }
+
+    async fn get_land_gate(
+        &self,
+        request: Request<v1::GetLandGateRequest>,
+    ) -> Result<Response<v1::GetLandGateResponse>, Status> {
+        handlers::write::get_land_gate(&self.ctx, request).await
+    }
 }
 
 #[tonic::async_trait]

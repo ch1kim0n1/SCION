@@ -8,4 +8,4 @@ mod policy;
 
 pub use error::PolicyError;
 pub use handle::PolicyHandle;
-pub use policy::{AdminPerm, Policy};
+pub use policy::{AdminPerm, LandGateRule, Policy};

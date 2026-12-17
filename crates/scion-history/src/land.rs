@@ -302,6 +302,10 @@ impl History {
             .faults
             .check(points::LAND_AFTER_REBASE)
             .await?;
+        if let Some(gate) = authz.gate() {
+            let members: Vec<ChangesetRecord> = pending.iter().map(|m| (*m).clone()).collect();
+            gate.check(name, &tip, &members, &onto).await?;
+        }
 
         // 5. Committing.
         let outcome = meta
@@ -449,7 +453,11 @@ impl History {
     /// linear `main` costs O(stack), not O(gap)): one check of the oldest candidate, plus a
     /// binary search when it turns out to be an ancestor. A multi-parent (or parentless) member fails
     /// INVALID_ARGUMENT/merge_in_stack.
-    async fn land_stack(&self, head: &ObjectId, tip: &ObjectId) -> Result<Vec<ChangesetRecord>> {
+    pub async fn land_stack(
+        &self,
+        head: &ObjectId,
+        tip: &ObjectId,
+    ) -> Result<Vec<ChangesetRecord>> {
         let tip_gen = self.changeset(tip).await?.generation;
         let mut chain: Vec<ChangesetRecord> = Vec::new(); // newest first
         let mut cur = *head;

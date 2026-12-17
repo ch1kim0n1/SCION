@@ -48,6 +48,11 @@ service WriteService {
   rpc Rebase(RebaseRequest) returns (RebaseResponse);
   rpc Merge(MergeRequest) returns (MergeResponse);
   rpc Land(LandRequest) returns (LandResponse);
+  // Implementation-defined landing gates for protected refs (acl.toml `required_checks`,
+  // `required_approvals`). Evidence is append-only; the latest record per reporter counts.
+  rpc RecordCheck(RecordCheckRequest) returns (RecordEvidenceResponse);
+  rpc RecordApproval(RecordApprovalRequest) returns (RecordEvidenceResponse);
+  rpc GetLandGate(GetLandGateRequest) returns (GetLandGateResponse);
 }
 
 // Ref RPCs (SPEC 7.6).
@@ -513,6 +518,60 @@ message MergeRequest {
 
 message MergeResponse {
   bytes changeset_id = 1;
+}
+
+// A check result for the root tree of `revision`, recorded for lands onto `ref`.
+message RecordCheckRequest {
+  string ref = 1;
+  bytes revision = 2;
+  string check = 3;
+  bool passed = 4;
+  string detail = 5;  // e.g. a CI run URL; never content
+}
+
+// An approval (or a request for changes) of the content of the stack ending at `head`, as it
+// would land onto `ref`. Bound to the stack's deltas, not to changeset ids: it survives a
+// conflict-free rebase and is invalidated by any edit.
+message RecordApprovalRequest {
+  string ref = 1;
+  bytes head = 2;
+  bool approve = 3;  // false requests changes
+  string comment = 4;
+}
+
+message RecordEvidenceResponse {
+  bytes subject = 1;  // the tree id (checks) or 32-byte content key (approvals)
+  uint32 index = 2;   // position in the subject's evidence log
+}
+
+message GetLandGateRequest {
+  string ref = 1;
+  bytes head = 2;  // evaluated as a fast-forward of the stack ending at `head`
+}
+
+message GateCheck {
+  string check = 1;
+  string state = 2;  // passed | failed | missing
+  string reporter = 3;
+  string detail = 4;
+}
+
+message GateApproval {
+  string approver = 1;
+  bool approve = 2;
+  string comment = 3;
+  bool counted = 4;  // false for authors and principals no longer allowed to approve
+}
+
+message GetLandGateResponse {
+  bool gated = 1;
+  bool satisfied = 2;
+  repeated GateCheck checks = 3;
+  repeated GateApproval approvals = 4;
+  uint32 required_approvals = 5;
+  repeated string problems = 6;
+  bytes tree = 7;
+  bytes content_key = 8;
 }
 
 message LandRequest {

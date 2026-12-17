@@ -111,6 +111,27 @@ impl LandAuthorizer for AllowAll {
 pub trait LandAuthorizerSource: Send + Sync {
     /// The current authorizer.
     fn current(&self) -> Arc<dyn LandAuthorizer>;
+
+    /// The landing gate for this attempt, if the ref is protected. Consulted after the stack
+    /// is rebased and before the ref CAS, on every attempt, so evidence is checked against the
+    /// exact revision that would land.
+    fn gate(&self) -> Option<Arc<dyn LandGate>> {
+        None
+    }
+}
+
+/// A landing gate: required evidence (checks, approvals) for a protected ref.
+#[async_trait]
+pub trait LandGate: Send + Sync {
+    /// Allow or refuse landing `result` (the rebased stack, oldest member first) on `r`,
+    /// whose current tip is `tip`. A refusal fails the land with the returned error.
+    async fn check(
+        &self,
+        r: &RefName,
+        tip: &ObjectId,
+        stack: &[crate::ChangesetRecord],
+        result: &ObjectId,
+    ) -> Result<()>;
 }
 
 impl LandAuthorizerSource for AllowAll {

@@ -69,7 +69,7 @@ async fn every_protected_rpc_requires_a_token() {
     let srv = InProcessServer::start(opts()).await;
     let channel = srv.client(None).await.channel();
     let rpcs = descriptor::rpcs();
-    assert_eq!(rpcs.len(), 30, "scion.v1 has 30 RPCs");
+    assert_eq!(rpcs.len(), 33, "scion.v1 has 33 RPCs");
     let open = [
         "/scion.v1.ObjectService/GetServerInfo",
         "/scion.v1.AuthService/Login",
