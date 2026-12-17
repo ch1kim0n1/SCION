@@ -10,6 +10,8 @@
 //! - [`affected`]: affected-package builds and combined-tree checks for clean merges that break.
 //! - [`ops`]: helpers over the `scion.v1` write and query APIs.
 //! - [`regress`]: regression bisection with flake detection and compensating reverts.
+//! - [`repair`]: merge-conflict repair with bounded retries and escalation.
+//! - [`workspace`]: isolated sparse workspaces with scope, identity and budget per attempt.
 //! - [`board`]: ordered project and task messages with acknowledgements, and architectural
 //!   decisions whose supersession triggers replanning.
 #![warn(missing_docs)]
@@ -21,6 +23,8 @@ pub mod coord;
 pub mod journal;
 pub mod ops;
 pub mod regress;
+pub mod repair;
+pub mod workspace;
 
 pub use board::{Board, Message, MessageKind, Post};
 pub use coord::{
