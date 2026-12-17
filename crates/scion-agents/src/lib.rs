@@ -12,6 +12,7 @@
 //! - [`regress`]: regression bisection with flake detection and compensating reverts.
 //! - [`renames`]: rename and copy detection between revisions.
 //! - [`repair`]: merge-conflict repair with bounded retries and escalation.
+//! - [`search`]: permission-aware code search.
 //! - [`workspace`]: isolated sparse workspaces with scope, identity and budget per attempt.
 //! - [`board`]: ordered project and task messages with acknowledgements, and architectural
 //!   decisions whose supersession triggers replanning.
@@ -26,6 +27,7 @@ pub mod ops;
 pub mod regress;
 pub mod renames;
 pub mod repair;
+pub mod search;
 pub mod workspace;
 
 pub use board::{Board, Message, MessageKind, Post};
