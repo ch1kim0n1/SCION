@@ -6,13 +6,17 @@
 //! - [`journal`]: an fsynced append-only log that every durable component replays on start.
 //! - [`coord`]: durable task ownership with leases, heartbeats, fencing tokens and
 //!   cancellation, plus dependency- and overlap-aware scheduling.
+//! - [`ci`]: CI checks keyed by immutable revision and configuration, and the deployable gate.
+//! - [`ops`]: helpers over the `scion.v1` write and query APIs.
 //! - [`board`]: ordered project and task messages with acknowledgements, and architectural
 //!   decisions whose supersession triggers replanning.
 #![warn(missing_docs)]
 
 pub mod board;
+pub mod ci;
 pub mod coord;
 pub mod journal;
+pub mod ops;
 
 pub use board::{Board, Message, MessageKind, Post};
 pub use coord::{

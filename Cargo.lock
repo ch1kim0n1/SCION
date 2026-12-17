@@ -4042,12 +4042,24 @@ dependencies = [
 name = "scion-agents"
 version = "0.1.0"
 dependencies = [
+ "blake3",
+ "futures",
  "parking_lot",
+ "rand 0.9.5",
+ "scion-conformance",
  "scion-core",
+ "scion-object",
+ "scion-proto",
+ "scion-server",
+ "scion-wc",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror",
+ "tokio",
+ "tokio-util",
+ "tonic",
+ "tracing",
 ]
 
 [[package]]

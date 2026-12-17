@@ -1,6 +1,6 @@
 [package]
 name = "scion-agents"
-description = "Durable multi-agent coordination over Scion: task leases, dependency scheduling, isolated workspaces, conflict repair and shared decisions."
+description = "Durable multi-agent coordination over Scion: task leases, dependency scheduling, isolated workspaces, CI results, conflict repair, regressions and shared decisions."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,10 +13,22 @@ workspace = true
 
 [dependencies]
 scion-core = { workspace = true }
+scion-object = { workspace = true }
+scion-proto = { workspace = true }
+scion-wc = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 parking_lot = { workspace = true }
 thiserror = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+futures = { workspace = true }
+tonic = { workspace = true }
+blake3 = { workspace = true }
+rand = { workspace = true }
+tempfile = { workspace = true }
+tracing = { workspace = true }
 
 [dev-dependencies]
-tempfile = { workspace = true }
+scion-conformance = { workspace = true }
+scion-server = { workspace = true, features = ["testing"] }
