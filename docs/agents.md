@@ -1,8 +1,9 @@
 # Multi-agent workflow
 
-The `scion-agents` crate runs many coding agents against one Scion repository. Changes
-reach a protected ref only after checks pass on the exact candidate. Each part below is a
-library module with its own integration tests under `crates/scion-agents/tests/`.
+The `scion-agents` crate runs many coding agents against one Scion repository. It works
+together with the server's land gate, the `scion review` command and the store's orphan
+GC. Changes reach a protected ref only after checks pass on the exact candidate. Each part
+below lists its module and its tests.
 
 | Part | Module | What it guarantees | Tests |
 | --- | --- | --- | --- |
@@ -15,6 +16,10 @@ library module with its own integration tests under `crates/scion-agents/tests/`
 | Regressions and safe reverts (T8) | `regress` | Bisects first-parent history with repeated runs. Flaky revisions are reported instead of being blamed. Builds a compensating revert on the current tip, and sends it for review when it conflicts. Lands the revert only if checks pass. | `agents_regress.rs` |
 | Review and CI gates (T9) | `scion-server/src/gate.rs` | Ref rules can set `required_checks`, `check_reporters`, `required_approvals` and `approvers`. Land evaluates the gate on the rebased result just before its CAS. Checks are bound to the result tree. Approvals are bound to the stack's content, so a pure rebase keeps them and an edit drops them. Authors cannot approve their own change, and request-changes blocks. UpdateRef cannot bypass the gate. Every decision is audited. RPCs: `RecordCheck`, `RecordApproval`, `GetLandGate`. | `scion-cli/tests/cli_gate.rs` |
 | Shared decisions and messages (T11) | `board` | Per-repository ordered messages, with idempotent posts by key and acknowledgements. Handoffs go to a named agent. Decisions supersede earlier decisions, and the coordinator requeues tasks that relied on a superseded decision. | `agents_coord.rs` |
+| Review surface (T12) | `scion review` (`scion-cli/src/cli/review.rs`) | `scion review <rev> [--ref REF]` shows the server's own gate evaluation: checks, verdicts and whether they count, required approvals, and problems. `--approve` and `--request-changes [--comment]` record a verdict on the change's content. `--check NAME --passed\|--failed [--detail]` reports a check on the revision's tree. Policy decides who may record what, and the command never lands. It has a `--json` schema. | `scion-cli/tests/cli_gate.rs` |
+| Permission-aware search (T13) | `search` | A privileged indexer builds a trigram index of one revision. Before any hit is returned or counted, the query checks with CheckAccess, as the subject, that the blob and every directory on its path are readable. Policy changes and redactions apply at once, without reindexing. The same content under an unreadable directory is not reported by path. | `agents_search.rs` |
+| Rename and copy detection (T15) | `renames` | Exact renames by content id. Otherwise, greedy best-first pairing by line similarity above a threshold. Extra matches of a source become copies. The comparison budget and size limits are bounded, and tie-breaking is deterministic. | `renames` unit tests, `agents_regress.rs` |
+| Safe orphan GC (T16) | `scion-store/src/gc.rs` | A two-phase mark and sweep of bytes with no `objects` row (SPEC 5.3 orphans), after a grace period. The sweep re-reads the row after deleting and restores the bytes if a row appeared. Uploads slower than `upload_recheck_after` re-check and re-write their bytes. Dry run is supported, and the candidate state persists as JSON. | `scion-store/tests/store_gc.rs` |
 | Writer benchmark (T1) | `scion-conformance/src/landbench.rs` | See [benchmarks/land-writers.md](benchmarks/land-writers.md). | `scion-conformance/tests/landbench.rs` |
 
 ## End-to-end validation (T10)
@@ -48,6 +53,15 @@ advances after the seed. The audit log shows a gate decision for every land. The
 passed in 5 of 5 consecutive runs.
 
 ## Not covered
+
+- **Backlog items not started:** T14 (GitHub to Scion sync), T17 (path-name redaction) and
+  all of P2: T18 multi-repo, T19 regional read-through cache, T20 snapshot bootstrap, T21
+  lazy virtual checkouts, T22 filesystem-notification status, T23 chunked large blobs.
+- **GC scope.** T16 reclaims orphan bytes only. Changesets that no ref reaches, such as
+  abandoned agent attempts, are not collected, because the metadata store has no
+  row-deletion API. GC is a library call. No server task or CLI command runs it yet.
+- **Search scope.** The T13 index is in memory, holds one revision, and matches literal
+  strings only. It is a library, not a server RPC.
 
 - **Durable backend.** T10 and the benchmark ran only on the in-memory backend, because
   Docker was not available. The tests are backend-agnostic: the helper
