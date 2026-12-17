@@ -7,11 +7,13 @@
 //! - [`coord`]: durable task ownership with leases, heartbeats, fencing tokens and
 //!   cancellation, plus dependency- and overlap-aware scheduling.
 //! - [`ci`]: CI checks keyed by immutable revision and configuration, and the deployable gate.
+//! - [`affected`]: affected-package builds and combined-tree checks for clean merges that break.
 //! - [`ops`]: helpers over the `scion.v1` write and query APIs.
 //! - [`board`]: ordered project and task messages with acknowledgements, and architectural
 //!   decisions whose supersession triggers replanning.
 #![warn(missing_docs)]
 
+pub mod affected;
 pub mod board;
 pub mod ci;
 pub mod coord;
