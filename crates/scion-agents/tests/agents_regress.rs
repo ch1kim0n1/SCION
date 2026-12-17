@@ -166,7 +166,7 @@ async fn flaky_failures_are_not_blamed_on_a_change() {
     let flaky = move |_rev: ObjectId| {
         let k = n2.fetch_add(1, Ordering::SeqCst);
         async move {
-            if k % 2 == 0 {
+            if k.is_multiple_of(2) {
                 Outcome::Failed
             } else {
                 Outcome::Passed
