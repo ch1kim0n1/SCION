@@ -345,6 +345,7 @@ the Git CLI is unavailable. See [`docs/testing.md`](docs/testing.md) for details
 | Client and caching | `scion-cli`, `scion-wc`, `scion-daemon`, `scion-cache` |
 | Security and operations | `scion-auth`, `scion-policy`, `scion-redaction`, `scion-config`, `scion-obs` |
 | Migration and verification | `scion-import`, `scion-refmodel`, `scion-testkit`, `scion-conformance` |
+| Multi-agent workflow | `scion-agents` ([docs/agents.md](docs/agents.md)) |
 
 For design details, start with [SPEC.md](SPEC.md),
 [implementation-defined behavior](docs/implementation-defined.md), and

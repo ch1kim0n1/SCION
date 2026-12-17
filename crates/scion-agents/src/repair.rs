@@ -135,7 +135,81 @@ async fn read_at(repo: &Repo, at: Option<ObjectId>, path: &str) -> Result<Option
     }
 }
 
+/// Rebase `head` onto `tip` in a fresh working copy and resolve every conflict with
+/// `resolver`: `Ok(Ok((candidate, conflicts)))`, or `Ok(Err(escalation))` on ambiguity.
+async fn repair_in_workspace(
+    repo: &Repo,
+    head: &ObjectId,
+    tip: &ObjectId,
+    intent: &str,
+    resolver: &dyn Resolver,
+    attempts: u32,
+) -> Result<std::result::Result<(ObjectId, Vec<ConflictInput>), Escalation>> {
+    let io = |e: std::io::Error| scion_core::ScionError::unavailable("repair", e.to_string());
+    let scratch = tempfile::tempdir().map_err(io)?;
+    let root = scratch.path().join("wc");
+    let mut wc = WorkingCopy::checkout(
+        repo.client.clone(),
+        &root,
+        &head.to_text(),
+        Vec::new(),
+        WcOptions::default(),
+    )
+    .await?;
+    let mut pending = wc.rebase(&tip.to_text()).await?.conflicts;
+    let mut conflicts = Vec::new();
+    while !pending.is_empty() {
+        let [b, o, t] = sides(repo, &wc).await?;
+        for path in &pending {
+            let p = RepoPath::parse(path.as_bytes())?;
+            let input = ConflictInput {
+                path: path.clone(),
+                base: read_at(repo, b, path).await?,
+                ours: read_at(repo, o, path).await?,
+                theirs: read_at(repo, t, path).await?,
+                intent: intent.to_owned(),
+            };
+            let res = resolver.resolve(&input).await;
+            conflicts.push(input);
+            match res {
+                Resolution::Resolved(Some(bytes)) => {
+                    std::fs::write(root.join(path), bytes).map_err(io)?
+                }
+                Resolution::Resolved(None) => {
+                    let _ = std::fs::remove_file(root.join(path));
+                }
+                Resolution::Ambiguous(why) => {
+                    let _ = wc.rebase_abort().await;
+                    return Ok(Err(Escalation {
+                        reason: format!("ambiguous intent: {why}"),
+                        attempts,
+                        conflicts,
+                        candidate: None,
+                        diff: Vec::new(),
+                        checks: None,
+                    }));
+                }
+            }
+            wc.resolve(&p, false)?;
+        }
+        // Continuing the rebase may stop again at the next stack member.
+        wc.commit(b"", b"", None).await?;
+        pending = match &wc.state().pending {
+            Some(scion_wc::state::PendingOperation::Rebase { conflicts, .. }) => conflicts
+                .iter()
+                .map(|c| String::from_utf8_lossy(c).into_owned())
+                .collect(),
+            _ => Vec::new(),
+        };
+    }
+    Ok(Ok((wc.state().base, conflicts)))
+}
+
 /// Land `head` on `ref_name`, repairing conflicts up to `max_attempts` times.
+///
+/// Every round rebases onto the current tip, runs `check` on that exact candidate and
+/// lands it. On a gated ref the server accepts only evidence for the landed tree; on an
+/// ungated ref Land may still rebase the candidate cleanly onto a newer tip.
 pub async fn land_with_repair(
     repo: &Repo,
     ref_name: &str,
@@ -147,6 +221,7 @@ pub async fn land_with_repair(
 ) -> Result<RepairOutcome> {
     let mut head = head;
     let mut repairs = 0;
+    let mut rounds = 0;
     let mut last = Escalation {
         reason: String::new(),
         attempts: 0,
@@ -156,92 +231,35 @@ pub async fn land_with_repair(
         checks: None,
     };
     loop {
-        match repo.land(ref_name, &head).await {
-            Ok((result, version)) => {
-                return Ok(RepairOutcome::Landed {
-                    result,
-                    version,
-                    repairs,
-                });
-            }
-            Err(e) if e.code == ErrorCode::MergeConflict => {}
-            Err(e) if e.code == ErrorCode::PermissionDenied && repairs > 0 => {
-                last.reason = format!("repaired candidate was refused by policy: {e}");
-                last.attempts = repairs;
-                return Ok(RepairOutcome::Escalated(last));
-            }
-            Err(e) => return Err(e),
-        }
-        if repairs >= max_attempts {
-            last.reason = format!(
-                "{ref_name} still conflicts after {repairs} repair attempt(s); attempts exhausted"
-            );
+        rounds += 1;
+        if rounds > 3 * max_attempts + 3 {
+            last.reason = format!("{ref_name} kept moving; gave up after {rounds} rounds");
             last.attempts = repairs;
             return Ok(RepairOutcome::Escalated(last));
         }
-        repairs += 1;
         let (tip, _) = repo.resolve_ref(ref_name).await?;
-        // A fresh workspace for every attempt.
-        let scratch = tempfile::tempdir()
-            .map_err(|e| scion_core::ScionError::unavailable("repair", e.to_string()))?;
-        let root = scratch.path().join("wc");
-        let mut wc = WorkingCopy::checkout(
-            repo.client.clone(),
-            &root,
-            &head.to_text(),
-            Vec::new(),
-            WcOptions::default(),
-        )
-        .await?;
-        let mut report = wc.rebase(&tip.to_text()).await?;
         let mut conflicts = Vec::new();
-        while !report.conflicts.is_empty() {
-            let [b, o, t] = sides(repo, &wc).await?;
-            for path in &report.conflicts {
-                let p = RepoPath::parse(path.as_bytes())?;
-                let input = ConflictInput {
-                    path: path.clone(),
-                    base: read_at(repo, b, path).await?,
-                    ours: read_at(repo, o, path).await?,
-                    theirs: read_at(repo, t, path).await?,
-                    intent: intent.to_owned(),
-                };
-                let res = resolver.resolve(&input).await;
-                conflicts.push(input);
-                match res {
-                    Resolution::Resolved(Some(bytes)) => {
-                        std::fs::write(root.join(path), bytes).map_err(|e| {
-                            scion_core::ScionError::unavailable("repair", e.to_string())
-                        })?;
-                    }
-                    Resolution::Resolved(None) => {
-                        let _ = std::fs::remove_file(root.join(path));
-                    }
-                    Resolution::Ambiguous(why) => {
-                        let _ = wc.rebase_abort().await;
-                        return Ok(RepairOutcome::Escalated(Escalation {
-                            reason: format!("ambiguous intent: {why}"),
-                            attempts: repairs,
-                            conflicts,
-                            candidate: None,
-                            diff: Vec::new(),
-                            checks: None,
-                        }));
-                    }
+        let candidate = match repo.rebase(&head, &tip).await {
+            Ok(c) => c,
+            Err(e) if e.code == ErrorCode::MergeConflict => {
+                if repairs >= max_attempts {
+                    last.reason = format!(
+                        "{ref_name} still conflicts after {repairs} repair attempt(s); attempts exhausted"
+                    );
+                    last.attempts = repairs;
+                    return Ok(RepairOutcome::Escalated(last));
                 }
-                wc.resolve(&p, false)?;
+                repairs += 1;
+                match repair_in_workspace(repo, &head, &tip, intent, resolver, repairs).await? {
+                    Ok((c, cf)) => {
+                        conflicts = cf;
+                        c
+                    }
+                    Err(esc) => return Ok(RepairOutcome::Escalated(esc)),
+                }
             }
-            // Continuing the rebase may stop again at the next stack member.
-            wc.commit(b"", b"", None).await?;
-            report.conflicts = match &wc.state().pending {
-                Some(scion_wc::state::PendingOperation::Rebase { conflicts, .. }) => conflicts
-                    .iter()
-                    .map(|c| String::from_utf8_lossy(c).into_owned())
-                    .collect(),
-                _ => Vec::new(),
-            };
-        }
-        let candidate = wc.state().base;
+            Err(e) => return Err(e),
+        };
         let diff: Vec<String> = repo
             .diff(&tip, &candidate)
             .await?
@@ -258,8 +276,33 @@ pub async fn land_with_repair(
             checks: Some(outcome),
         };
         if outcome != Outcome::Passed {
-            last.reason = format!("checks did not pass on the repaired candidate ({outcome:?})");
+            last.reason = format!("checks did not pass on the candidate ({outcome:?})");
             return Ok(RepairOutcome::Escalated(last));
+        }
+        // A lost response is retried with the same candidate: Land returns the recorded
+        // result instead of landing twice.
+        let mut landed = repo.land(ref_name, &candidate).await;
+        for _ in 0..5 {
+            match &landed {
+                Err(e) if e.retryable() => landed = repo.land(ref_name, &candidate).await,
+                _ => break,
+            }
+        }
+        match landed {
+            Ok((result, version)) => {
+                return Ok(RepairOutcome::Landed {
+                    result,
+                    version,
+                    repairs,
+                });
+            }
+            // The tip moved: conflicts again, or the checked tree is no longer the result.
+            Err(e) if e.code == ErrorCode::MergeConflict => {}
+            Err(e)
+                if e.code == ErrorCode::PermissionDenied
+                    && matches!(&e.payload, scion_core::ErrorPayload::Subcode(s) if s == "land_gate") =>
+                {}
+            Err(e) => return Err(e),
         }
         head = candidate;
     }
