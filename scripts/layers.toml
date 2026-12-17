@@ -36,6 +36,7 @@ scion-cli = ["scion-core", "scion-object", "scion-config", "scion-proto", "scion
 scion-import = ["scion-core", "scion-object", "scion-proto", "scion-auth"]
 scion-refmodel = []
 scion-testkit = ["scion-core", "scion-object", "scion-proto", "scion-refmodel"]
+scion-agents = ["scion-core"]
 # "all of the above"
 scion-conformance = ["*"]
 

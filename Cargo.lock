@@ -4039,6 +4039,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "scion-agents"
+version = "0.1.0"
+dependencies = [
+ "parking_lot",
+ "scion-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "scion-auth"
 version = "0.1.0"
 dependencies = [

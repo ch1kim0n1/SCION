@@ -24,6 +24,7 @@ members = [
     "crates/scion-refmodel",
     "crates/scion-testkit",
     "crates/scion-conformance",
+    "crates/scion-agents",
 ]
 
 [workspace.package]
@@ -69,6 +70,7 @@ scion-import = { path = "crates/scion-import" }
 scion-refmodel = { path = "crates/scion-refmodel" }
 scion-testkit = { path = "crates/scion-testkit" }
 scion-conformance = { path = "crates/scion-conformance" }
+scion-agents = { path = "crates/scion-agents" }
 
 # ---- async runtime ----
 tokio = { version = "=1.53.3", features = ["full"] }
