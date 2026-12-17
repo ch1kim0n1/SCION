@@ -12,6 +12,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+serde = { workspace = true }
 scion-core = { workspace = true }
 scion-object = { workspace = true }
 async-trait = { workspace = true }
@@ -30,5 +31,6 @@ rand_chacha = { workspace = true }
 hex = { workspace = true }
 
 [dev-dependencies]
+serde_json = { workspace = true }
 scion-testkit = { workspace = true }
 proptest = { workspace = true }

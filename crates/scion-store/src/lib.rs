@@ -9,6 +9,7 @@
 #![warn(missing_docs)]
 
 pub mod conformance;
+pub mod gc;
 
 mod blob;
 mod fsck;

@@ -42,6 +42,11 @@ pub struct ObjectRepoConfig {
     pub max_blob_bytes: u64,
     /// Capacity of each decoded-object LRU.
     pub decoded_cache_entries: usize,
+    /// An upload whose bytes were written at least this long before its row checks, after
+    /// inserting the row, that the bytes are still there and re-writes them if not: orphan
+    /// GC (`crate::gc`) may have reclaimed them meanwhile. GC refuses a grace period below
+    /// six times this value.
+    pub upload_recheck_after: std::time::Duration,
 }
 
 impl Default for ObjectRepoConfig {
@@ -52,6 +57,7 @@ impl Default for ObjectRepoConfig {
             zstd_level: 3,
             max_blob_bytes: 104_857_600,
             decoded_cache_entries: 10_000,
+            upload_recheck_after: std::time::Duration::from_secs(600),
         }
     }
 }
@@ -259,6 +265,8 @@ impl ObjectRepo {
         }
         let inline = kind != Kind::Blob && raw.len() <= self.cfg.inline_threshold_bytes;
         let size = raw.len() as u64;
+        let started = self.clock.now();
+        let mut written = Vec::new();
         let (inline_data, stored_size) = if inline {
             (Some(raw), size)
         } else {
@@ -267,10 +275,12 @@ impl ObjectRepo {
                 .await?
                 .map_err(|e| store_error(format!("zstd compression failed: {e}")))?;
             let stored = frame.len() as u64;
+            let frame = Bytes::from(frame);
             self.storage
                 .blobs
-                .put(&self.key(&id, Area::Live), Bytes::from(frame))
+                .put(&self.key(&id, Area::Live), frame.clone())
                 .await?;
+            written.push((id, frame));
             (None, stored)
         };
         self.storage
@@ -287,6 +297,7 @@ impl ObjectRepo {
             created_at: self.clock.now(),
         };
         let outcome = self.storage.meta.insert_object(row).await?;
+        self.heal_slow_upload(started, &written).await?;
         self.storage.faults.check(points::UPLOAD_AFTER_ROW).await?;
         match outcome {
             InsertOutcome::Inserted => self.storage.counters.record_object_write(kind),
@@ -389,6 +400,8 @@ impl ObjectRepo {
         let mut rows = Vec::new();
         let mut row_at = Vec::new();
         let mut queued = BTreeSet::new();
+        let started = self.clock.now();
+        let mut written = Vec::new();
         for ((id, raw), row) in ids.iter().zip(canonical).zip(existing) {
             match row.map(|r| r.state) {
                 Some(ObjectState::Live) => {
@@ -411,10 +424,12 @@ impl ObjectRepo {
                     .await?
                     .map_err(|e| store_error(format!("zstd compression failed: {e}")))?;
                 let stored = frame.len() as u64;
+                let frame = Bytes::from(frame);
                 self.storage
                     .blobs
-                    .put(&self.key(id, Area::Live), Bytes::from(frame))
+                    .put(&self.key(id, Area::Live), frame.clone())
                     .await?;
+                written.push((*id, frame));
                 (None, stored)
             };
             row_at.push(out.len() - 1);
@@ -436,6 +451,7 @@ impl ObjectRepo {
             .check(points::UPLOAD_AFTER_BYTES)
             .await?;
         let outcomes = self.storage.meta.insert_objects(rows).await?;
+        self.heal_slow_upload(started, &written).await?;
         self.storage.faults.check(points::UPLOAD_AFTER_ROW).await?;
         let mut raced = Vec::new();
         for (i, outcome) in row_at.into_iter().zip(outcomes) {
@@ -459,6 +475,31 @@ impl ObjectRepo {
             }
         }
         Ok(out)
+    }
+
+    /// After a slow upload's row insert: re-write any of its bytes that orphan GC reclaimed
+    /// while the upload stalled between writing them and inserting the row (SPEC 5.3).
+    async fn heal_slow_upload(
+        &self,
+        started: std::time::SystemTime,
+        written: &[(ObjectId, Bytes)],
+    ) -> Result<()> {
+        let slow = self
+            .clock
+            .now()
+            .duration_since(started)
+            .is_ok_and(|d| d >= self.cfg.upload_recheck_after);
+        if !slow {
+            return Ok(());
+        }
+        for (id, frame) in written {
+            let key = self.key(id, Area::Live);
+            if !self.storage.blobs.exists(&key).await? {
+                tracing::warn!(%id, "re-writing bytes reclaimed during a slow upload");
+                self.storage.blobs.put(&key, frame.clone()).await?;
+            }
+        }
+        Ok(())
     }
 
     /// Load every uncached tree of `ids` into the decoded-tree LRU with one metadata read

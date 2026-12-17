@@ -576,7 +576,7 @@ impl<'a> Checker<'a> {
 
 /// The object id stored under a live key `<prefix>/r/<repo_id>/<letter>/<hex[0:2]>/<hex>`
 /// (SPEC 5.1), given the key with `<prefix>/r/<repo_id>/` stripped. `None` for foreign keys.
-fn id_from_live_key(rest: &str) -> Option<ObjectId> {
+pub(crate) fn id_from_live_key(rest: &str) -> Option<ObjectId> {
     let mut parts = rest.split('/');
     let (letter, fan, hex) = (parts.next()?, parts.next()?, parts.next()?);
     if parts.next().is_some() || hex.len() != 64 || !hex.starts_with(fan) {

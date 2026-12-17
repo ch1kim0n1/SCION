@@ -4546,6 +4546,8 @@ dependencies = [
  "scion-core",
  "scion-object",
  "scion-testkit",
+ "serde",
+ "serde_json",
  "thiserror",
  "tokio",
  "tracing",

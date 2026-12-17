@@ -138,6 +138,7 @@ mod tests {
                 zstd_level: 3,
                 max_blob_bytes: 1 << 20,
                 decoded_cache_entries: 64,
+                ..ObjectRepoConfig::default()
             },
         );
         let clock = Arc::new(SystemClock);
