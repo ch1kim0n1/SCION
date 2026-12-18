@@ -37,6 +37,7 @@ fn gates_parse_resolve_groups_and_change_the_epoch() {
         Some(LandGateRule {
             required_checks: vec!["lint".into(), "test".into()],
             required_approvals: 2,
+            check_inputs: Default::default(),
         })
     );
     let dev = RefName::parse("dev").unwrap();

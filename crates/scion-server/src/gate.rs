@@ -4,9 +4,12 @@
 //! Evidence is stored as append-only logs in the `derived` table, so both storage backends
 //! hold it without a schema change:
 //!
-//! - `gate.check` v1, keyed by `(root tree, check name, index)`: a check result is bound to the
-//!   exact content that was tested. A land whose rebased result has another tree (the ref moved
-//!   underneath it) finds no evidence and is refused as stale.
+//! - `gate.check` v1, keyed by `(subject, check name, index)`: a check result is bound to the
+//!   exact content that was tested. The subject is the root tree, or, for a check whose inputs
+//!   the policy declares (`check_inputs`), a digest of the content at exactly those paths. A
+//!   land whose rebased result has another subject (the ref moved underneath it and changed
+//!   what the check reads) finds no evidence and is refused as stale; a land elsewhere in the
+//!   tree leaves input-scoped evidence valid.
 //! - `gate.approval` v1, keyed by `(content key, index)`: an approval is bound to the stack's
 //!   deltas and the approver's identity. A conflict-free rebase keeps the deltas, any edit
 //!   changes them.
@@ -22,8 +25,8 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use scion_core::{ErrorCode, ErrorPayload, ObjectId, Principal, Result, ScionError};
 use scion_history::{ChangesetRecord, LandGate};
-use scion_object::{DeltaOp, RefName};
-use scion_policy::Policy;
+use scion_object::{DeltaOp, RefName, RepoPath};
+use scion_policy::{LandGateRule, Policy};
 use scion_store::{AuditRow, Consistency, DerivedKey, DerivedRow};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -217,11 +220,51 @@ fn check_extra(check: &str) -> Vec<u8> {
     v
 }
 
+/// Evidence subject of `check` for content `tree`: the root tree id, or, when the policy
+/// declares the check's inputs, a digest of exactly those inputs (each path with its entry's
+/// mode and content id, or absence). Content addressing makes equal digests mean identical
+/// inputs, so the result of a hermetic check carries over to any tree with the same inputs.
+pub async fn check_subject(
+    ctx: &AppContext,
+    rule: &LandGateRule,
+    check: &str,
+    tree: &ObjectId,
+) -> Result<Vec<u8>> {
+    let Some(paths) = rule.check_inputs.get(check) else {
+        return Ok(tree.as_bytes().to_vec());
+    };
+    let mut h = blake3::Hasher::new();
+    h.update(b"scion.gate.inputs.v1\0");
+    for p in paths {
+        h.update(&(p.len() as u32).to_be_bytes());
+        h.update(p.as_bytes());
+        let rp = RepoPath::parse(p.as_bytes())?;
+        match ctx.history.lookup(tree, &rp).await? {
+            Some(e) => {
+                h.update(&[1, e.mode as u8]);
+                h.update(e.id.as_bytes());
+            }
+            None => {
+                h.update(&[0]);
+            }
+        }
+    }
+    Ok(h.finalize().as_bytes().to_vec())
+}
+
+fn subject_text(subject: &[u8]) -> String {
+    match ObjectId::from_bytes(subject) {
+        Ok(id) => format!("tree {id}"),
+        Err(_) => format!("inputs {}", hex::encode(subject)),
+    }
+}
+
 fn principal(s: &str) -> Option<Principal> {
     Principal::parse(s).ok()
 }
 
-/// Record a check result for the root tree of `revision`.
+/// Record a check result for `revision`: bound to its root tree, or to the content of the
+/// check's declared inputs (see [`check_subject`]). Returns the subject and log index.
 pub async fn record_check(
     ctx: &AppContext,
     who: &Principal,
@@ -230,14 +273,14 @@ pub async fn record_check(
     check: &str,
     passed: bool,
     detail: &str,
-) -> Result<(ObjectId, u32)> {
+) -> Result<(Vec<u8>, u32)> {
     let policy = ctx.policy.current();
-    if policy.land_gate(r).is_none() {
+    let Some(rule) = policy.land_gate(r) else {
         return Err(ScionError::invalid(
             SUBCODE_LAND_GATE,
             format!("ref {} has no land gate", r.as_str()),
         ));
-    }
+    };
     if !policy.can_report_checks(who, r) {
         return Err(ScionError::permission_denied(format!(
             "{who} may not report checks for {}",
@@ -260,19 +303,21 @@ pub async fn record_check(
     };
     let value =
         serde_json::to_vec(&rec).map_err(|e| ScionError::invalid("encode", e.to_string()))?;
-    let idx = append(ctx, CHECK_TYPE, tree.as_bytes(), &check_extra(check), value).await?;
+    let subject = check_subject(ctx, &rule, check, &tree).await?;
+    let idx = append(ctx, CHECK_TYPE, &subject, &check_extra(check), value).await?;
     audit(
         ctx,
         who,
         "gate_check",
         r,
         format!(
-            "revision={} tree={tree} check={check} passed={passed}",
-            revision.to_text()
+            "revision={} tree={tree} subject={} check={check} passed={passed}",
+            revision.to_text(),
+            hex::encode(&subject)
         ),
     )
     .await?;
-    Ok((tree, idx))
+    Ok((subject, idx))
 }
 
 /// Resolve the stack of `head` on `r` and its content key.
@@ -366,8 +411,10 @@ pub async fn evaluate(
         ..Evaluation::default()
     };
     for check in &rule.required_checks {
+        let subject = check_subject(ctx, &rule, check, tree).await?;
+        let on = subject_text(&subject);
         let recs: Vec<CheckRecord> =
-            read_all(ctx, CHECK_TYPE, tree.as_bytes(), &check_extra(check)).await?;
+            read_all(ctx, CHECK_TYPE, &subject, &check_extra(check)).await?;
         let latest = recs
             .into_iter()
             .rev()
@@ -388,11 +435,9 @@ pub async fn evaluate(
         };
         match st.state {
             "passed" => {}
-            "failed" => ev
-                .problems
-                .push(format!("check {check} failed on tree {tree}")),
+            "failed" => ev.problems.push(format!("check {check} failed on {on}")),
             _ => ev.problems.push(format!(
-                "check {check} has no result from an authorized reporter for tree {tree} \
+                "check {check} has no result from an authorized reporter for {on} \
                  (missing, or stale after a rebase)"
             )),
         }

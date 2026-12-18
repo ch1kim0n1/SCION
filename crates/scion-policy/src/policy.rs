@@ -124,6 +124,8 @@ struct RefRule {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct GateRule {
     checks: Vec<String>,
+    /// Declared inputs of a check: sorted, deduplicated repository paths (no leading `/`).
+    inputs: BTreeMap<String, Vec<String>>,
     reporters: Grant,
     approvals: u32,
     approvers: Grant,
@@ -136,6 +138,11 @@ pub struct LandGateRule {
     pub required_checks: Vec<String>,
     /// Distinct approvals of the landed content required, excluding its authors.
     pub required_approvals: u32,
+    /// Checks with declared inputs: repository paths (sorted, no leading `/`) whose content
+    /// alone determines the check's result. Evidence for such a check is bound to the content
+    /// of those paths, not to the whole tree, so a land elsewhere does not make it stale.
+    /// Checks without an entry bind to the whole tree.
+    pub check_inputs: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -201,6 +208,8 @@ struct RawRefRule {
     required_checks: Vec<String>,
     #[serde(default)]
     check_reporters: Vec<String>,
+    #[serde(default)]
+    check_inputs: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     required_approvals: u32,
     #[serde(default)]
@@ -466,6 +475,18 @@ impl Canon {
         self.grant(&g.reporters);
         self.count(g.approvals as usize);
         self.grant(&g.approvers);
+        // Only gates that declare inputs hash them, so existing epochs are unchanged.
+        if !g.inputs.is_empty() {
+            self.tag(b'I');
+            self.count(g.inputs.len());
+            for (check, paths) in &g.inputs {
+                self.bytes(check.as_bytes());
+                self.count(paths.len());
+                for p in paths {
+                    self.bytes(p.as_bytes());
+                }
+            }
+        }
     }
     fn opt_grant(&mut self, g: &Option<Grant>) {
         match g {
@@ -587,7 +608,10 @@ impl Policy {
         let mut ref_patterns = BTreeMap::new();
         for (key, r) in &raw.refs {
             let gate = if r.required_checks.is_empty() && r.required_approvals == 0 {
-                if !r.check_reporters.is_empty() || !r.approvers.is_empty() {
+                if !r.check_reporters.is_empty()
+                    || !r.approvers.is_empty()
+                    || !r.check_inputs.is_empty()
+                {
                     return Err(PolicyError::BadGate(format!(
                         "{key}: check_reporters/approvers without required_checks/required_approvals"
                     )));
@@ -612,8 +636,29 @@ impl Policy {
                         "{key}: required_approvals needs approvers"
                     )));
                 }
+                let mut inputs = BTreeMap::new();
+                for (check, paths) in &r.check_inputs {
+                    if !checks.contains(check) {
+                        return Err(PolicyError::BadGate(format!(
+                            "{key}: check_inputs names {check:?}, which is not a required check"
+                        )));
+                    }
+                    let mut norm = Vec::new();
+                    for p in paths {
+                        norm.push(gate_input_path(key, p)?);
+                    }
+                    if norm.is_empty() {
+                        return Err(PolicyError::BadGate(format!(
+                            "{key}: check_inputs for {check:?} is empty"
+                        )));
+                    }
+                    norm.sort();
+                    norm.dedup();
+                    inputs.insert(check.clone(), norm);
+                }
                 Some(GateRule {
                     checks,
+                    inputs,
                     reporters: make_grant(&r.check_reporters, &closure)?,
                     approvals: r.required_approvals,
                     approvers: make_grant(&r.approvers, &closure)?,
@@ -736,6 +781,7 @@ impl Policy {
             .map(|g| LandGateRule {
                 required_checks: g.checks.clone(),
                 required_approvals: g.approvals,
+                check_inputs: g.inputs.clone(),
             })
     }
 
@@ -832,6 +878,22 @@ impl Policy {
         };
         p.epoch = p.compute_epoch();
         p
+    }
+}
+
+/// A `check_inputs` path: `/a/b` -> `a/b`. The root (`/`) is refused; omit the entry to
+/// bind to the whole tree.
+fn gate_input_path(key: &str, p: &str) -> Result<String, PolicyError> {
+    let t = p.strip_prefix('/').unwrap_or(p).trim_end_matches('/');
+    let ok = !t.is_empty()
+        && t.len() <= 4096
+        && t.split('/').all(|c| !c.is_empty() && c != "." && c != "..");
+    if ok {
+        Ok(t.to_owned())
+    } else {
+        Err(PolicyError::BadGate(format!(
+            "{key}: bad check_inputs path {p:?} (non-root, no empty, . or .. components)"
+        )))
     }
 }
 

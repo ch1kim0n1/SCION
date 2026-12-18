@@ -334,14 +334,11 @@ pub async fn record_check(
     let m = req.get_ref();
     let r = required_ref(&m.r#ref, "ref")?;
     let rev: ObjectId = required_id(&m.revision, "revision").map_status()?;
-    let (tree, index) =
+    let (subject, index) =
         crate::gate::record_check(ctx, &who, &r, &rev, &m.check, m.passed, &m.detail)
             .await
             .map_status()?;
-    Ok(Response::new(v1::RecordEvidenceResponse {
-        subject: id_bytes(&tree),
-        index,
-    }))
+    Ok(Response::new(v1::RecordEvidenceResponse { subject, index }))
 }
 
 /// `WriteService.RecordApproval`: approve (or request changes on) the content of the stack
