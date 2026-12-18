@@ -304,7 +304,7 @@ impl History {
             .await?;
         if let Some(gate) = authz.gate() {
             let members: Vec<ChangesetRecord> = pending.iter().map(|m| (*m).clone()).collect();
-            gate.check(name, &tip, &members, &onto).await?;
+            gate.check(self, name, &tip, &members, &onto).await?;
         }
 
         // 5. Committing.

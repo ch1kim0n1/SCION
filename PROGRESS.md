@@ -3,6 +3,21 @@
 The newest entries are first. All work is on the local branch `agent-workflow-backlog` and
 has not been pushed.
 
+## 2026-12-17 (later)
+
+- **Staged group commit.**
+  - Each batch round builds its rebased chain in a `scion_store::Staging` layer.
+  - The rebase inputs are prefetched concurrently.
+  - Existence and redaction checks are deferred to one strong read at flush time.
+  - `MetaStore::commit_changesets` commits the chain in one CockroachDB transaction.
+- **Result.** Durable-local integration: 172.7 lands/s with 1,000 independent writers, and
+  105–243 lands/s with same-file writers. Lost 0, duplicates 0.
+- **New tests.**
+  - `store_staging` (3 tests): private writes, flush order, no re-introduction of redacted
+    content.
+  - Conformance case `commit_changesets`, passing on memory and CockroachDB.
+- **Benchmark.** `--prebuild` measures integration separately from change creation.
+
 ## 2026-12-17
 
 - **Input-scoped check evidence.** Added `check_inputs` to ref policy. Evidence is bound to a
@@ -28,7 +43,7 @@ Backlog items T1–T13, T15 and T16 are done. See `docs/agents.md` and the git l
 
 | Target | Status |
 | --- | --- |
-| 50 lands/s burst | Best durable-local result is 18.2/s. Not met |
+| 50 lands/s burst | Integration: 95–243/s on durable-local. End to end: about 28/s. Partly met |
 | 30k changes per day | No soak has been run. Not measured |
 | 1,000 writers | Synthetic: 1,000 writers reconciled. Durable: up to 500 |
 | ≥95% less redundant verification | 99.2% (synthetic; assumes hermetic inputs) |

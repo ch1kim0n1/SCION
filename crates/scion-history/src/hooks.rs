@@ -125,8 +125,11 @@ pub trait LandAuthorizerSource: Send + Sync {
 pub trait LandGate: Send + Sync {
     /// Allow or refuse landing `result` (the rebased stack, oldest member first) on `r`,
     /// whose current tip is `tip`. A refusal fails the land with the returned error.
+    /// `history` is the engine `result` was built with: under group commit it is a staged
+    /// engine whose objects are not yet in the base store, so read `result` through it.
     async fn check(
         &self,
+        history: &crate::History,
         r: &RefName,
         tip: &ObjectId,
         stack: &[crate::ChangesetRecord],

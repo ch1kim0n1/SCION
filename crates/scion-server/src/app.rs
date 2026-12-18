@@ -349,8 +349,14 @@ impl ServerApp {
 
         let limits = Limits::new(&config.rate_limit);
         let reload = config.policy.reload;
-        let lander = (config.land.batch_max > 1)
-            .then(|| scion_history::LandBatcher::new(history.clone(), config.land.batch_max));
+        let lander = (config.land.batch_max > 1).then(|| {
+            let d = derived.clone();
+            scion_history::LandBatcher::new(
+                history.clone(),
+                Arc::new(move |repo| d.over(repo) as Arc<dyn EagerHook>),
+                config.land.batch_max,
+            )
+        });
         let ctx = Arc::new(AppContext {
             storage,
             objects,

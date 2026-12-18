@@ -47,6 +47,9 @@ pub struct ObjectRepoConfig {
     /// GC (`crate::gc`) may have reclaimed them meanwhile. GC refuses a grace period below
     /// six times this value.
     pub upload_recheck_after: std::time::Duration,
+    /// Skip the per-put strong existence and redaction read. Only for a repo over a
+    /// [`crate::Staging`] layer, whose flush does that read once for every staged object.
+    pub defer_existence_check: bool,
 }
 
 impl Default for ObjectRepoConfig {
@@ -58,6 +61,7 @@ impl Default for ObjectRepoConfig {
             max_blob_bytes: 104_857_600,
             decoded_cache_entries: 10_000,
             upload_recheck_after: std::time::Duration::from_secs(600),
+            defer_existence_check: false,
         }
     }
 }
@@ -250,13 +254,16 @@ impl ObjectRepo {
         let kind = id.kind();
         // Re-introduction blocking reads redaction state, so it must not use a stale read
         // (SPEC 5.4, 13.6): a stale `live` row could hide a fresh redaction.
-        let existing = self
-            .storage
-            .meta
-            .get_objects(&[id], Consistency::Strong)
-            .await?
-            .pop()
-            .flatten();
+        let existing = if self.cfg.defer_existence_check {
+            None
+        } else {
+            self.storage
+                .meta
+                .get_objects(&[id], Consistency::Strong)
+                .await?
+                .pop()
+                .flatten()
+        };
         if let Some(row) = existing {
             return match row.state {
                 ObjectState::Live => Ok(InsertOutcome::AlreadyExists),
@@ -391,11 +398,14 @@ impl ObjectRepo {
         }
         let (ids, canonical): (Vec<ObjectId>, Vec<Bytes>) = items.into_iter().unzip();
         // Strong: re-introduction blocking must not trust a stale `live` row (SPEC 5.4, 13.6).
-        let existing = self
-            .storage
-            .meta
-            .get_objects(&ids, Consistency::Strong)
-            .await?;
+        let existing = if self.cfg.defer_existence_check {
+            vec![None; ids.len()]
+        } else {
+            self.storage
+                .meta
+                .get_objects(&ids, Consistency::Strong)
+                .await?
+        };
         let mut out: Vec<(ObjectId, InsertOutcome)> = Vec::with_capacity(ids.len());
         let mut rows = Vec::new();
         let mut row_at = Vec::new();

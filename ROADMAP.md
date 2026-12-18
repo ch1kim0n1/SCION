@@ -23,8 +23,11 @@ bisection, rename detection, search, `scion review` and orphan GC. See `docs/age
 - [x] Durable land benchmark with reconciliation (`land_writers --backend durable`).
 - [x] Group commit (`land.batch_max`): one ref CAS per batch, with failures isolated per
       request.
-- [ ] Batched persistence of rebased changesets: one metadata transaction per batch instead
-      of one per rebase. This is the current bottleneck (BENCHMARKS.md).
+- [x] Batched persistence through `Staging` and `commit_changesets`. Integration runs at
+      95–243 lands/s on durable-local.
+- [ ] End-to-end throughput: CreateChangeset and upload under concurrency (about 28/s).
+- [ ] Cross-server combining: route a ref's lands to one combiner to avoid CAS contention
+      between servers.
 - [ ] Integration domains: independent refs or subtrees that do not share one CAS row.
 - [ ] Exit check: 50 lands/s sustained for 10 minutes on a 3-node CockroachDB cluster with
       zero reconciliation errors.

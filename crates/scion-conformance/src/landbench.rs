@@ -82,6 +82,9 @@ pub struct LevelOpts {
     /// Servers group-commit lands (`land.batch_max > 1`): the ref may advance fewer times
     /// than there are acknowledgements, but never more.
     pub batched: bool,
+    /// Writers create their change before the start barrier, so the wall time and latency
+    /// measure integration only (rebuilds after a conflict still count).
+    pub prebuild: bool,
 }
 
 /// Result of one level.
@@ -265,45 +268,25 @@ async fn writer(
     o: LevelOpts,
     w: usize,
     start: Arc<tokio::sync::Barrier>,
+    released: Arc<std::sync::OnceLock<Instant>>,
 ) -> Result<Outcome, String> {
     let tok = token(o.seed, w);
-    start.wait().await;
+    let mut prebuilt = None;
+    if o.prebuild {
+        prebuilt = Some(build(&client, &o, w, &tok, 1).await?);
+    }
+    if start.wait().await.is_leader() {
+        let _ = released.set(Instant::now());
+    }
     let began = Instant::now();
     let (mut retries, mut conflicts, mut dropped) = (0u64, 0u64, 0u64);
     let mut attempt = 0u32;
     'build: loop {
         attempt += 1;
-        let base = transient(|| tip(&client))
-            .await
-            .map_err(|s| s.to_string())?;
-        let (path, content) = match o.scenario {
-            Scenario::Independent | Scenario::Dropped => (
-                format!("bench/w{w:05}.txt"),
-                format!("{tok}\n").into_bytes(),
-            ),
-            Scenario::SameFile => {
-                let cur = transient(|| read(&client, &base, SHARED))
-                    .await
-                    .map_err(|s| s.to_string())?;
-                let cur = String::from_utf8_lossy(&cur).into_owned();
-                let next = cur.replace(
-                    &format!("{}\n", shared_line(w, "empty")),
-                    &format!("{}\n", shared_line(w, &tok)),
-                );
-                (SHARED.to_owned(), next.into_bytes())
-            }
-            Scenario::Overlap => {
-                let mut cur = transient(|| read(&client, &base, HOT))
-                    .await
-                    .map_err(|s| s.to_string())?;
-                cur.extend_from_slice(format!("{tok}\n").as_bytes());
-                (HOT.to_owned(), cur)
-            }
+        let (head, cid) = match prebuilt.take() {
+            Some(b) => b,
+            None => build(&client, &o, w, &tok, attempt).await?,
         };
-        let cid = change_id(o.seed, w, attempt);
-        let head = transient(|| create(&client, &base, &path, &content, cid.clone()))
-            .await
-            .map_err(|s| s.to_string())?;
         loop {
             if retries + conflicts >= u64::from(o.max_tries) {
                 return Err(format!("writer {w} gave up after {} tries", o.max_tries));
@@ -348,6 +331,46 @@ async fn writer(
             }
         }
     }
+}
+
+/// Create writer `w`'s change on the current tip.
+async fn build(
+    client: &ScionClient,
+    o: &LevelOpts,
+    w: usize,
+    tok: &str,
+    attempt: u32,
+) -> Result<(ObjectId, Vec<u8>), String> {
+    let base = transient(|| tip(client)).await.map_err(|s| s.to_string())?;
+    let (path, content) = match o.scenario {
+        Scenario::Independent | Scenario::Dropped => (
+            format!("bench/w{w:05}.txt"),
+            format!("{tok}\n").into_bytes(),
+        ),
+        Scenario::SameFile => {
+            let cur = transient(|| read(client, &base, SHARED))
+                .await
+                .map_err(|s| s.to_string())?;
+            let cur = String::from_utf8_lossy(&cur).into_owned();
+            let next = cur.replace(
+                &format!("{}\n", shared_line(w, "empty")),
+                &format!("{}\n", shared_line(w, tok)),
+            );
+            (SHARED.to_owned(), next.into_bytes())
+        }
+        Scenario::Overlap => {
+            let mut cur = transient(|| read(client, &base, HOT))
+                .await
+                .map_err(|s| s.to_string())?;
+            cur.extend_from_slice(format!("{tok}\n").as_bytes());
+            (HOT.to_owned(), cur)
+        }
+    };
+    let cid = change_id(o.seed, w, attempt);
+    let head = transient(|| create(client, &base, &path, &content, cid.clone()))
+        .await
+        .map_err(|s| s.to_string())?;
+    Ok((head, cid))
 }
 
 fn pct(sorted: &[f64], p: f64) -> f64 {
@@ -432,6 +455,7 @@ pub async fn run_level(c: &TestCluster, o: &LevelOpts, backend: &str) -> LevelRe
         );
     }
     let start = Arc::new(tokio::sync::Barrier::new(o.writers));
+    let released = Arc::new(std::sync::OnceLock::new());
     let t0 = Instant::now();
     let tasks: Vec<_> = (0..o.writers)
         .map(|w| {
@@ -440,6 +464,7 @@ pub async fn run_level(c: &TestCluster, o: &LevelOpts, backend: &str) -> LevelRe
                 o.clone(),
                 w,
                 start.clone(),
+                released.clone(),
             ))
         })
         .collect();
@@ -460,7 +485,11 @@ pub async fn run_level(c: &TestCluster, o: &LevelOpts, backend: &str) -> LevelRe
             errors.push(e);
         }
     }
-    let wall = t0.elapsed();
+    let wall = if o.prebuild {
+        released.get().map_or_else(|| t0.elapsed(), |r| r.elapsed())
+    } else {
+        t0.elapsed()
+    };
     c.storage.faults.disarm_all();
 
     // Reconcile.

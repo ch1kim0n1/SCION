@@ -103,6 +103,17 @@ impl DerivedEngine {
         })
     }
 
+    /// A fresh engine with this one's types and configuration over other objects (group
+    /// commit's staging).
+    pub fn over(&self, objects: ObjectRepo) -> Arc<Self> {
+        DerivedEngine::new(
+            objects,
+            self.registry.clone(),
+            self.cfg.clone(),
+            self.clock.clone(),
+        )
+    }
+
     /// The registry of derived types (SPEC 9.1).
     pub fn registry(&self) -> &Registry {
         &self.registry

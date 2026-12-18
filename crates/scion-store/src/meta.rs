@@ -72,6 +72,16 @@ pub trait MetaStore: Send + Sync + 'static {
     /// One transaction inserting the changeset row, children, object_paths and eager derived
     /// rows, each ON CONFLICT DO NOTHING independently (SPEC 5.3 step 2).
     async fn commit_changeset(&self, b: ChangesetBundle) -> Result<InsertOutcome>;
+    /// Commit several bundles, each parent before its children. Backends that can do so
+    /// commit them in one transaction; the default commits them one by one in order, so a
+    /// crash leaves a prefix (SPEC 5.3: never a child without its parent).
+    async fn commit_changesets(&self, bs: Vec<ChangesetBundle>) -> Result<Vec<InsertOutcome>> {
+        let mut out = Vec::with_capacity(bs.len());
+        for b in bs {
+            out.push(self.commit_changeset(b).await?);
+        }
+        Ok(out)
+    }
     /// Strong read of a ref (SPEC 5.4).
     async fn get_ref(&self, name: &RefName) -> Result<Option<RefRow>>;
     /// All refs, ascending by name (strong).
@@ -190,6 +200,9 @@ impl<T: MetaStore + ?Sized> MetaStore for Arc<T> {
     }
     async fn commit_changeset(&self, b: ChangesetBundle) -> Result<InsertOutcome> {
         (**self).commit_changeset(b).await
+    }
+    async fn commit_changesets(&self, bs: Vec<ChangesetBundle>) -> Result<Vec<InsertOutcome>> {
+        (**self).commit_changesets(bs).await
     }
     async fn get_ref(&self, name: &RefName) -> Result<Option<RefRow>> {
         (**self).get_ref(name).await

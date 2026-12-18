@@ -19,6 +19,7 @@ mod mem_blob;
 mod mem_meta;
 mod meta;
 mod repo;
+mod staging;
 mod storage;
 mod types;
 
@@ -30,6 +31,7 @@ pub use mem_blob::MemBlobStore;
 pub use mem_meta::{MemMetaStore, MemOptions};
 pub use meta::MetaStore;
 pub use repo::{ObjectRepo, ObjectRepoConfig, StoredFrame};
+pub use staging::{Staging, StagingBlobs, StagingMeta};
 pub use storage::{MemHandles, Storage};
 pub use types::{
     Area, AuditRow, CasOutcome, ChangesetBundle, ChangesetRow, Consistency, DerivedKey, DerivedRow,

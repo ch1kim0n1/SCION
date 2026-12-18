@@ -21,6 +21,7 @@ async fn every_scenario_reconciles_without_lost_or_duplicate_updates() {
                 seed: 7,
                 max_tries: 10_000,
                 batched: false,
+                prebuild: false,
             },
             "memory",
         )

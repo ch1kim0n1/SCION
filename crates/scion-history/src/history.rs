@@ -49,6 +49,17 @@ impl History {
         &self.cfg
     }
 
+    /// The same engine over other objects with another eager hook (group commit's staging).
+    pub fn over(&self, objects: ObjectRepo, eager: Arc<dyn EagerHook>) -> History {
+        History {
+            objects,
+            cfg: self.cfg.clone(),
+            eager,
+            clock: self.clock.clone(),
+            land_observer: self.land_observer.clone(),
+        }
+    }
+
     /// Replace the land observer (metrics wiring, SPEC 15.2).
     pub fn with_land_observer(mut self, obs: Arc<dyn LandObserver>) -> Self {
         self.land_observer = obs;

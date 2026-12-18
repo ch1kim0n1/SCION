@@ -7,7 +7,7 @@ Status legend: ✅ done with evidence · 🟡 partial · ❌ missing.
 | P-COR-1 | Write ordering and crash safety | ✅ | SPEC 5.3/19 crash tests, `fsck` |
 | P-COR-2 | Land exactly once | ✅ | Lock-free and group-commit paths; `landbench` reconciliation |
 | P-COR-3 | Verification gate | 🟡 | Exact-content binding is done. Hermeticity of declared inputs is not enforced (A1) |
-| P-PERF-1 | 50 lands/s burst | ❌ | Best measured on durable storage is far below this (BENCHMARKS.md) |
+| P-PERF-1 | 50 lands/s burst | 🟡 | Integration at 95–243 lands/s on durable-local (single node). End to end with concurrent creates: about 28/s. No production-like cluster yet |
 | P-PERF-2 | 30k changes per day sustained | ❌ | No soak has been run |
 | P-PERF-3 | 100M+ LOC repository | ❌ | Not benchmarked |
 | P-SCALE-1 | 10k workspaces | ❌ | Sparse working copies exist; no load test |

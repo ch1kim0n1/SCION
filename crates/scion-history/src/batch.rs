@@ -32,7 +32,7 @@
 //! above 1.
 
 use crate::history::History;
-use crate::hooks::{LandAuthorizer, LandAuthorizerSource, LandGate};
+use crate::hooks::{EagerHook, LandAuthorizer, LandAuthorizerSource, LandGate};
 use crate::land::full_jitter;
 use crate::refs::ref_not_found;
 use crate::types::{ChangesetRecord, LandRequest, LandResult};
@@ -42,7 +42,7 @@ use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use scion_core::{ErrorCode, ErrorPayload, ObjectId, Principal, Result, ScionError, subcode};
 use scion_object::RefName;
-use scion_store::{CasOutcome, LandedEntry, RefCas, RefExpect};
+use scion_store::{CasOutcome, LandedEntry, ObjectRepo, RefCas, RefExpect, Staging};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot};
@@ -55,18 +55,24 @@ struct Item {
     reply: oneshot::Sender<Result<LandResult>>,
 }
 
+/// Builds the eager-derivation hook for a staged object facade: it must read and write
+/// through `ObjectRepo`, so that a member's derived rows see the staged members before it.
+pub type EagerFactory = Arc<dyn Fn(ObjectRepo) -> Arc<dyn EagerHook> + Send + Sync>;
+
 /// Per-process group-commit front end for [`History`] lands.
 pub struct LandBatcher {
     history: Arc<History>,
+    eager_for: EagerFactory,
     max_batch: usize,
     queues: Mutex<HashMap<RefName, mpsc::UnboundedSender<Item>>>,
 }
 
 impl LandBatcher {
     /// A batcher publishing up to `max_batch` lands per ref CAS.
-    pub fn new(history: Arc<History>, max_batch: usize) -> Arc<Self> {
+    pub fn new(history: Arc<History>, eager_for: EagerFactory, max_batch: usize) -> Arc<Self> {
         Arc::new(LandBatcher {
             history,
+            eager_for,
             max_batch: max_batch.max(1),
             queues: Mutex::new(HashMap::new()),
         })
@@ -95,7 +101,12 @@ impl LandBatcher {
                     Some(s) if !s.is_closed() => s.clone(),
                     _ => {
                         let (s, r) = mpsc::unbounded_channel();
-                        tokio::spawn(combiner(self.history.clone(), r, self.max_batch));
+                        tokio::spawn(combiner(
+                            self.history.clone(),
+                            self.eager_for.clone(),
+                            r,
+                            self.max_batch,
+                        ));
                         q.insert(name.clone(), s.clone());
                         s
                     }
@@ -116,7 +127,12 @@ impl LandBatcher {
     }
 }
 
-async fn combiner(history: Arc<History>, mut rx: mpsc::UnboundedReceiver<Item>, max: usize) {
+async fn combiner(
+    history: Arc<History>,
+    eager_for: EagerFactory,
+    mut rx: mpsc::UnboundedReceiver<Item>,
+    max: usize,
+) {
     while let Some(first) = rx.recv().await {
         let mut batch = vec![first];
         while batch.len() < max {
@@ -125,7 +141,7 @@ async fn combiner(history: Arc<History>, mut rx: mpsc::UnboundedReceiver<Item>, 
                 Err(_) => break,
             }
         }
-        run_batch(&history, batch).await;
+        run_batch(&history, &eager_for, batch).await;
     }
 }
 
@@ -203,6 +219,32 @@ async fn resolve(
             }
         }
     }
+    // Warm the stage while every request resolves concurrently, so the serial rebases read
+    // from memory: each pending member's base trees along its delta paths, its Put blob rows
+    // and its Meta.
+    if let Some(p) = pending.first().and_then(|m| m.changeset.parents.first()) {
+        let base = h.changeset(p).await?;
+        let root = base.changeset.root_tree;
+        let paths = pending
+            .iter()
+            .flat_map(|m| m.changeset.delta.iter().map(|e| &e.path));
+        try_join_all(paths.map(|path| h.lookup(&root, path))).await?;
+    }
+    let blobs: Vec<ObjectId> = pending
+        .iter()
+        .flat_map(|m| m.changeset.delta.iter())
+        .filter_map(|e| match &e.op {
+            scion_object::DeltaOp::Put { id, .. } => Some(*id),
+            scion_object::DeltaOp::Delete => None,
+        })
+        .collect();
+    h.objects().stat_many(&blobs).await?;
+    try_join_all(
+        pending
+            .iter()
+            .map(|m| h.objects().get_meta(&m.changeset.meta)),
+    )
+    .await?;
     Ok((recorded, pending))
 }
 
@@ -263,7 +305,7 @@ async fn apply(
         cur = result;
     }
     if let Some(gate) = &item.gate {
-        gate.check(name, onto, &pending, &cur).await?;
+        gate.check(h, name, onto, &pending, &cur).await?;
     }
     Ok(Prepared::Rebased(
         Accepted {
@@ -275,7 +317,7 @@ async fn apply(
     ))
 }
 
-async fn run_batch(h: &History, batch: Vec<Item>) {
+async fn run_batch(h: &History, eager_for: &EagerFactory, batch: Vec<Item>) {
     let Some(first) = batch.first() else { return };
     let name = first.req.ref_name.clone();
     let cfg = &h.cfg.land;
@@ -296,9 +338,16 @@ async fn run_batch(h: &History, batch: Vec<Item>) {
         };
         let (tip, version) = (row.target, row.version);
         let t_round = std::time::Instant::now();
+        // Every write of this round goes to the stage; reads see it. One flush publishes the
+        // chain's objects and changesets before the CAS.
+        let (staging, storage) = Staging::new(h.objects.storage());
+        let mut repo_cfg = h.objects.config().clone();
+        repo_cfg.defer_existence_check = true;
+        let repo = ObjectRepo::new(storage, repo_cfg).with_clock(h.clock.clone());
+        let sh = h.over(repo.clone(), eager_for(repo));
         let open: Vec<usize> = (0..batch.len()).filter(|i| replies[*i].is_none()).collect();
         let resolved =
-            futures::future::join_all(open.iter().map(|i| resolve(h, &batch[*i], &tip))).await;
+            futures::future::join_all(open.iter().map(|i| resolve(&sh, &batch[*i], &tip))).await;
         let t_resolve = t_round.elapsed();
         let mut onto = tip;
         let mut accepted: Vec<Accepted> = Vec::new();
@@ -307,7 +356,7 @@ async fn run_batch(h: &History, batch: Vec<Item>) {
         for (idx, r) in open.into_iter().zip(resolved) {
             let prepared = match r {
                 Ok((recorded, pending)) => {
-                    apply(h, &batch[idx], idx, &onto, &in_batch, recorded, pending).await
+                    apply(&sh, &batch[idx], idx, &onto, &in_batch, recorded, pending).await
                 }
                 Err(e) => Err(e),
             };
@@ -333,6 +382,22 @@ async fn run_batch(h: &History, batch: Vec<Item>) {
         if accepted.is_empty() {
             break;
         }
+        let t_apply = t_round.elapsed() - t_resolve;
+        let t_flush = std::time::Instant::now();
+        let staged = staging.staged_changesets();
+        if let Err(e) = staging.flush().await {
+            for a in &accepted {
+                replies[a.idx] = Some(Err(e.clone()));
+            }
+            break;
+        }
+        tracing::debug!(
+            staged,
+            resolve_ms = t_resolve.as_millis() as u64,
+            apply_ms = t_apply.as_millis() as u64,
+            flush_ms = t_flush.elapsed().as_millis() as u64,
+            "land batch flushed"
+        );
         let mut principals: Vec<String> = accepted
             .iter()
             .map(|a| batch[a.idx].who.id_string())

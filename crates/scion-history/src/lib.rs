@@ -25,7 +25,7 @@ mod rebase;
 mod refs;
 mod tree;
 
-pub use batch::LandBatcher;
+pub use batch::{EagerFactory, LandBatcher};
 pub use config::{HistoryConfig, LandConfig};
 pub use graph_compute::{compute_commit_graph, compute_fp_merges};
 pub use history::History;

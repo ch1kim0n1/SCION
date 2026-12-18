@@ -1,0 +1,43 @@
+{
+  "all_reconciled": true,
+  "backend": "durable",
+  "build": "release",
+  "command": "./target/release/examples/land_writers --backend durable --servers 3 --levels 500 --scenarios independent --land-batch 64 --prebuild --json docs/benchmarks/land-durable-staged-3srv.json --markdown docs/benchmarks/land-durable-staged-3srv.md",
+  "hardware": {
+    "arch": "aarch64",
+    "cores": 12,
+    "cpu": "Apple M6",
+    "memory_bytes": 34359738368,
+    "os": "Darwin 27.2.0"
+  },
+  "land_batch_max": 64,
+  "prebuild": true,
+  "results": [
+    {
+      "acknowledged": 500,
+      "backend": "external",
+      "conflicts": 0,
+      "dropped_responses": 0,
+      "duplicates": [],
+      "errors": [],
+      "gave_up": 0,
+      "lost": [],
+      "max_ms": 5052.594292,
+      "p50_ms": 2590.075208,
+      "p95_ms": 5052.25425,
+      "p99_ms": 5052.517374999999,
+      "ref_advances": 12,
+      "retries": 0,
+      "scenario": "independent",
+      "servers": 3,
+      "throughput": 98.95539389015825,
+      "wall_ms": 5052.781666,
+      "writers": 500
+    }
+  ],
+  "seed": 1,
+  "servers_sharing_storage": 3,
+  "untested": [
+    "every level on the memory backend (not selected in this run)"
+  ]
+}

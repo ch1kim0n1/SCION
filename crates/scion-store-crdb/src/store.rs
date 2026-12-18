@@ -988,6 +988,134 @@ impl MetaStore for CrdbMetaStore {
         .await
     }
 
+    /// One transaction for every bundle: the changesets rows are pipelined, the children,
+    /// path_index and derived rows go in one UNNEST statement each (per BATCH_ROWS).
+    async fn commit_changesets(&self, bs: Vec<ChangesetBundle>) -> Result<Vec<InsertOutcome>> {
+        if bs.len() <= 1 {
+            let mut out = Vec::new();
+            for b in bs {
+                out.push(self.commit_changeset(b).await?);
+            }
+            return Ok(out);
+        }
+        let rid = self.rid();
+        struct Cs<'a> {
+            id: &'a [u8],
+            encoded: &'a [u8],
+            generation: i64,
+            skip: Vec<&'a [u8]>,
+            change_id: &'a [u8],
+            created_by: &'a str,
+            created_at: SystemTime,
+            fp_merges: Option<i64>,
+        }
+        let mut rows = Vec::with_capacity(bs.len());
+        let (mut c_parents, mut c_children) = (Vec::new(), Vec::new());
+        let (mut p_objects, mut p_paths, mut p_firsts, mut p_ats) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let mut all_derived = Vec::new();
+        for b in &bs {
+            let r = &b.row;
+            rows.push(Cs {
+                id: r.id.as_bytes().as_slice(),
+                encoded: r.encoded.as_ref(),
+                generation: to_i64(r.generation, "generation")?,
+                skip: ids_bytes(&r.skip),
+                change_id: r.change_id.0.as_slice(),
+                created_by: r.created_by.as_str(),
+                created_at: r.created_at,
+                fp_merges: r.fp_merges.map(|m| to_i64(m, "fp_merges")).transpose()?,
+            });
+            for p in &b.parents {
+                c_parents.push(p.as_bytes().as_slice());
+                c_children.push(r.id.as_bytes().as_slice());
+            }
+            for op in &b.object_paths {
+                p_objects.push(op.object.as_bytes().as_slice());
+                p_paths.push(op.path.as_bytes());
+                p_firsts.push(op.first_changeset.as_bytes().as_slice());
+                p_ats.push(op.at);
+            }
+            all_derived.extend(b.derived.iter().cloned());
+        }
+        let derived = DerivedCols::new(&all_derived);
+        let (rows, derived) = (&rows, &derived);
+        let (c_parents, c_children) = (&c_parents, &c_children);
+        let (p_objects, p_paths, p_firsts, p_ats) = (&p_objects, &p_paths, &p_firsts, &p_ats);
+        self.txn("commit_changesets", false, |mut c| async move {
+            let tx = begin(&mut c).await?;
+            let tx_ref = &tx;
+            let inserted = futures::future::try_join_all(rows.iter().map(|r| async move {
+                execute(
+                    tx_ref,
+                    "INSERT INTO changesets (repo_id, changeset_id, encoded, generation, skip, \
+                     change_id, created_by, created_at, fp_merges) \
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
+                     ON CONFLICT (repo_id, changeset_id) DO NOTHING",
+                    &[
+                        &rid,
+                        &r.id,
+                        &r.encoded,
+                        &r.generation,
+                        &r.skip,
+                        &r.change_id,
+                        &r.created_by,
+                        &r.created_at,
+                        &r.fp_merges,
+                    ],
+                )
+                .await
+            }))
+            .await?;
+            let mut start = 0;
+            while start < c_parents.len() {
+                let end = (start + BATCH_ROWS).min(c_parents.len());
+                let (ps, cs) = (&c_parents[start..end], &c_children[start..end]);
+                execute(
+                    &tx,
+                    "INSERT INTO changeset_children (repo_id, parent_id, child_id) \
+                     SELECT $1, u.p, u.c FROM UNNEST($2::BYTES[], $3::BYTES[]) AS u(p, c) \
+                     ON CONFLICT DO NOTHING",
+                    &[&rid, &ps, &cs],
+                )
+                .await?;
+                start = end;
+            }
+            let mut start = 0;
+            while start < p_objects.len() {
+                let end = (start + BATCH_ROWS).min(p_objects.len());
+                let (o, p, f, a) = (
+                    &p_objects[start..end],
+                    &p_paths[start..end],
+                    &p_firsts[start..end],
+                    &p_ats[start..end],
+                );
+                execute(
+                    &tx,
+                    "INSERT INTO object_paths (repo_id, object_id, path, first_changeset, at) \
+                     SELECT $1, u.o, u.p, u.f, u.a FROM UNNEST($2::BYTES[], $3::BYTES[], \
+                     $4::BYTES[], $5::TIMESTAMPTZ[]) AS u(o, p, f, a) ON CONFLICT DO NOTHING",
+                    &[&rid, &o, &p, &f, &a],
+                )
+                .await?;
+                start = end;
+            }
+            insert_derived(&tx, rid, derived).await?;
+            tx.commit().await?;
+            Ok(inserted
+                .into_iter()
+                .map(|n| {
+                    if n == 1 {
+                        InsertOutcome::Inserted
+                    } else {
+                        InsertOutcome::AlreadyExists
+                    }
+                })
+                .collect())
+        })
+        .await
+    }
+
     async fn get_ref(&self, name: &RefName) -> Result<Option<RefRow>> {
         let rid = self.rid();
         let n = name.as_str();

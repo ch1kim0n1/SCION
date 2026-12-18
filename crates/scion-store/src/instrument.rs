@@ -390,6 +390,14 @@ impl<M: MetaStore> MetaStore for InstrumentedMeta<M> {
             self.inner.commit_changeset(b)
         ))
     }
+    async fn commit_changesets(&self, bs: Vec<ChangesetBundle>) -> Result<Vec<InsertOutcome>> {
+        // Keeps the single-changeset fault checkpoints for batched commits too.
+        Ok(meta_call!(
+            self,
+            "commit_changeset",
+            self.inner.commit_changesets(bs)
+        ))
+    }
     async fn get_ref(&self, name: &RefName) -> Result<Option<RefRow>> {
         let out = meta_call!(self, "get_ref", self.inner.get_ref(name));
         self.rows(usize::from(out.is_some()));

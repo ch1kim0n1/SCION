@@ -1490,6 +1490,71 @@ async fn meta_concurrent_redactions(s: Arc<dyn MetaStore>) -> CaseResult {
     Ok(())
 }
 
+/// `commit_changesets`: a parent-before-child chain with path and derived rows, committed in
+/// one call, reads back like single commits; a repeat reports AlreadyExists.
+async fn meta_commit_changesets(s: Arc<dyn MetaStore>) -> CaseResult {
+    let root = cs_row(b"batch root", 1, vec![]);
+    let a = cs_row(b"batch a", 2, vec![root.id]);
+    let b = cs_row(b"batch b", 3, vec![a.id, root.id]);
+    let blob = ObjectId::hash_blob(b"batched blob");
+    let path = RepoPath::parse(b"dir/file").map_err(|e| e.to_string())?;
+    let mut bb = bundle(b.clone(), vec![a.id]);
+    bb.object_paths.push(ObjectPathRow {
+        object: blob,
+        path: path.clone(),
+        first_changeset: b.id,
+        at: t(5),
+    });
+    let k = dkey("batch", b"key-b");
+    bb.derived.push(drow(k.clone(), b"value-b", None));
+    let all = vec![
+        bundle(root.clone(), vec![]),
+        bundle(a.clone(), vec![root.id]),
+        bb,
+    ];
+    ensure_eq!(
+        ok(s.commit_changesets(all.clone()).await, "commit_changesets")?,
+        vec![InsertOutcome::Inserted; 3],
+        "first commit"
+    );
+    let got = ok(
+        s.get_changesets(&[root.id, a.id, b.id], Consistency::Strong)
+            .await,
+        "get",
+    )?;
+    ensure_eq!(
+        got,
+        vec![Some(root.clone()), Some(a.clone()), Some(b.clone())],
+        "rows"
+    );
+    ensure_eq!(
+        ok(s.children(&root.id).await, "children")?,
+        vec![a.id],
+        "root children"
+    );
+    ensure_eq!(
+        ok(s.children(&a.id).await, "children")?,
+        vec![b.id],
+        "a children"
+    );
+    let paths = ok(s.object_paths(&blob, 10).await, "object_paths")?;
+    ensure!(
+        paths.len() == 1 && paths[0].path == path && paths[0].first_changeset == b.id,
+        "path row: {paths:?}"
+    );
+    let d = ok(s.get_derived(&k, Consistency::Strong).await, "derived")?;
+    ensure!(
+        d.and_then(|r| r.value) == Some(Bytes::from_static(b"value-b")),
+        "derived row"
+    );
+    ensure_eq!(
+        ok(s.commit_changesets(all).await, "repeat")?,
+        vec![InsertOutcome::AlreadyExists; 3],
+        "repeat"
+    );
+    Ok(())
+}
+
 /// Every [`MetaStore`] method contract, including concurrency cases. `factory` returns a fresh,
 /// empty store per case (`docs/contracts/storage-semantics.md` section 4; SPEC 5.2-5.4, 8.4,
 /// 9.1, 13.2).
@@ -1504,6 +1569,7 @@ where
     run_case!(fails, factory, "insert_objects", meta_insert_objects);
     run_case!(fails, factory, "uploads", meta_uploads);
     run_case!(fails, factory, "changesets", meta_changesets);
+    run_case!(fails, factory, "commit_changesets", meta_commit_changesets);
     run_case!(fails, factory, "object_paths", meta_object_paths);
     run_case!(fails, factory, "changesets_by_prefix", meta_prefix);
     run_case!(fails, factory, "refs_cas", meta_refs_cas);

@@ -10,6 +10,50 @@ Nothing in this file is a projection.
 
 ## Integration throughput (`land_writers`)
 
+### durable-local, staged group commit, 2026-12-17 (current)
+
+How it works: `land.batch_max = 64`. Each batch is rebased in memory through `scion_store::Staging`, then
+flushed with one bulk existence read, one row insert and one `commit_changesets` transaction,
+then one compare-and-swap (CAS).
+
+Raw data: `docs/benchmarks/land-durable-staged-*.{json,md}`.
+
+**Integration only (`--prebuild`).** Changes are created before the clock starts, and the
+benchmark times Land. 1 server.
+
+| Scenario | Writers | Lands/s | p50 | p99 |
+| --- | ---: | ---: | ---: | ---: |
+| independent | 100 | 94.7 | 0.60 s | 1.06 s |
+| independent | 500 | 148.8 | 1.18 s | 3.36 s |
+| independent | 1,000 | 172.7 | 2.15 s | 5.79 s |
+| same-file | 100 | 242.7 | 0.21 s | 0.41 s |
+| same-file | 500 | 126.8 | 1.53 s | 3.94 s |
+| same-file | 1,000 | 105.1 | 3.47 s | 9.51 s |
+| dropped responses | 1,000 | 150.8 | 6.20 s | 6.63 s |
+
+All levels: lost 0, duplicates 0.
+
+**3 servers sharing storage, 500 writers:** 99.0 lands/s. The three combiners compete for
+the same ref CAS.
+
+**End to end.** Each writer creates its change after the clock starts, and then lands it.
+1 server.
+
+| Scenario | Writers | Lands/s |
+| --- | ---: | ---: |
+| independent | 100 | 28.0 |
+| independent | 500 | 28.2 |
+| same-file | 100 | 26.2 |
+| same-file | 500 | 23.0 |
+
+The limit here is concurrent CreateChangeset and upload, not integration.
+
+**Integration target (50/s): met on durable-local, single node. Not yet shown on a
+production-like cluster or in a sustained soak.**
+
+The tables below are the earlier, superseded measurements.
+
+
 Each writer creates one change, then all writers land concurrently on `main`. Every level
 is reconciled: each acknowledged change is present exactly once, nothing is lost, and the
 `landed` rows match the sources.

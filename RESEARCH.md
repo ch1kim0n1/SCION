@@ -3,7 +3,31 @@
 Each entry records a hypothesis, the experiment, the result and a decision. Negative results
 stay in this log.
 
-## R1: Why durable lands are slow (open)
+## R1: Why durable lands are slow (resolved for integration)
+
+**Resolution (2026-12-17).** Each rebase cost 4–5 base round trips:
+- an existence check on new trees;
+- three existence checks on history nodes;
+- reads of base inputs.
+
+Fixes:
+- Stage each batch round in memory (`scion_store::Staging`).
+- Prefetch the rebase inputs during the concurrent resolve phase.
+- Defer existence checks to a single strong read at flush time. That read also enforces
+  redaction (SPEC 13.6).
+- Commit the chain with one `commit_changesets` transaction.
+
+Results:
+- About 5 ms per member, down from about 40 ms.
+- 64-member flush: about 100 ms.
+- Integration on durable-local: 95–243 lands/s.
+
+**Still open.**
+- End-to-end throughput: concurrent creates reach about 28/s. Next is to profile the
+  CreateChangeset and upload path.
+- Multi-server combiners contend on the CAS: 99/s with 3 servers.
+
+Original investigation:
 
 **Hypothesis.** Land latency on durable storage is dominated by sequential metadata round
 trips, not by CPU.

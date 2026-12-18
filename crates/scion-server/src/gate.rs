@@ -24,7 +24,7 @@ use crate::app::AppContext;
 use async_trait::async_trait;
 use bytes::Bytes;
 use scion_core::{ErrorCode, ErrorPayload, ObjectId, Principal, Result, ScionError};
-use scion_history::{ChangesetRecord, LandGate};
+use scion_history::{ChangesetRecord, History, LandGate};
 use scion_object::{DeltaOp, RefName, RepoPath};
 use scion_policy::{LandGateRule, Policy};
 use scion_store::{AuditRow, Consistency, DerivedKey, DerivedRow};
@@ -225,7 +225,7 @@ fn check_extra(check: &str) -> Vec<u8> {
 /// mode and content id, or absence). Content addressing makes equal digests mean identical
 /// inputs, so the result of a hermetic check carries over to any tree with the same inputs.
 pub async fn check_subject(
-    ctx: &AppContext,
+    history: &History,
     rule: &LandGateRule,
     check: &str,
     tree: &ObjectId,
@@ -239,7 +239,7 @@ pub async fn check_subject(
         h.update(&(p.len() as u32).to_be_bytes());
         h.update(p.as_bytes());
         let rp = RepoPath::parse(p.as_bytes())?;
-        match ctx.history.lookup(tree, &rp).await? {
+        match history.lookup(tree, &rp).await? {
             Some(e) => {
                 h.update(&[1, e.mode as u8]);
                 h.update(e.id.as_bytes());
@@ -303,7 +303,7 @@ pub async fn record_check(
     };
     let value =
         serde_json::to_vec(&rec).map_err(|e| ScionError::invalid("encode", e.to_string()))?;
-    let subject = check_subject(ctx, &rule, check, &tree).await?;
+    let subject = check_subject(&ctx.history, &rule, check, &tree).await?;
     let idx = append(ctx, CHECK_TYPE, &subject, &check_extra(check), value).await?;
     audit(
         ctx,
@@ -397,6 +397,7 @@ pub async fn record_approval(
 /// Evaluate the gate of `r` for landing content `stack` with result tree `tree`.
 pub async fn evaluate(
     ctx: &AppContext,
+    history: &History,
     policy: &Policy,
     r: &RefName,
     stack: &[ChangesetRecord],
@@ -411,7 +412,7 @@ pub async fn evaluate(
         ..Evaluation::default()
     };
     for check in &rule.required_checks {
-        let subject = check_subject(ctx, &rule, check, tree).await?;
+        let subject = check_subject(history, &rule, check, tree).await?;
         let on = subject_text(&subject);
         let recs: Vec<CheckRecord> =
             read_all(ctx, CHECK_TYPE, &subject, &check_extra(check)).await?;
@@ -487,7 +488,7 @@ pub async fn evaluate_head(
     let policy = ctx.policy.current();
     let (stack, ck) = stack_of(ctx, r, head).await?;
     let tree = ctx.history.changeset(head).await?.changeset.root_tree;
-    let ev = evaluate(ctx, &policy, r, &stack, &tree).await?;
+    let ev = evaluate(ctx, &ctx.history, &policy, r, &stack, &tree).await?;
     Ok((ev, tree, ck))
 }
 
@@ -523,19 +524,14 @@ pub struct PolicyLandGate {
 impl LandGate for PolicyLandGate {
     async fn check(
         &self,
+        history: &History,
         r: &RefName,
         tip: &ObjectId,
         stack: &[ChangesetRecord],
         result: &ObjectId,
     ) -> Result<()> {
-        let tree = self
-            .ctx
-            .history
-            .changeset(result)
-            .await?
-            .changeset
-            .root_tree;
-        let ev = evaluate(&self.ctx, &self.policy, r, stack, &tree).await?;
+        let tree = history.changeset(result).await?.changeset.root_tree;
+        let ev = evaluate(&self.ctx, history, &self.policy, r, stack, &tree).await?;
         let decision = if ev.satisfied() { "allow" } else { "deny" };
         audit(
             &self.ctx,

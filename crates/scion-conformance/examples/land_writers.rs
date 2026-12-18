@@ -4,6 +4,7 @@
 //! land_writers [--levels 10,50,100,500,1000] [--max-writers N]
 //!              [--scenarios independent,same-file,overlap,dropped]
 //!              [--overlap-ceiling N] [--servers N] [--seed N] [--max-tries N] [--land-batch N]
+//!              [--prebuild]
 //!              [--backend memory|durable] [--json FILE] [--markdown FILE]
 //! ```
 //!
@@ -70,6 +71,13 @@ async fn main() -> Result<()> {
         take(&mut args, "--overlap-ceiling").map_or(Ok(100), |s| s.parse())?;
     let servers: usize = take(&mut args, "--servers").map_or(Ok(3), |s| s.parse())?;
     let land_batch: usize = take(&mut args, "--land-batch").map_or(Ok(1), |s| s.parse())?;
+    let prebuild = match args.iter().position(|a| a == "--prebuild") {
+        Some(i) => {
+            args.remove(i);
+            true
+        }
+        None => false,
+    };
     let seed: u64 = take(&mut args, "--seed").map_or(Ok(1), |s| s.parse())?;
     let max_tries: u32 = take(&mut args, "--max-tries").map_or(Ok(100_000), |s| s.parse())?;
     let scenarios: Vec<Scenario> = take(&mut args, "--scenarios")
@@ -123,6 +131,7 @@ async fn main() -> Result<()> {
                     seed,
                     max_tries,
                     batched: land_batch > 1,
+                    prebuild,
                 },
                 backend.as_str(),
             )
@@ -163,6 +172,7 @@ async fn main() -> Result<()> {
         "backend": backend_name,
         "servers_sharing_storage": servers,
         "land_batch_max": land_batch,
+        "prebuild": prebuild,
         "seed": seed,
         "hardware": hardware(),
         "build": if cfg!(debug_assertions) { "debug" } else { "release" },
