@@ -154,6 +154,9 @@ pub struct LandSection {
     pub backoff_base_ms: u64,
     /// Default 500.
     pub backoff_max_ms: u64,
+    /// Group commit: lands published per ref CAS by this server's combiner (default 1: off,
+    /// SPEC 8.4 lock-free Land). See `scion_history::LandBatcher`.
+    pub batch_max: usize,
 }
 
 impl Default for LandSection {
@@ -163,6 +166,7 @@ impl Default for LandSection {
             max_attempts: 32,
             backoff_base_ms: 5,
             backoff_max_ms: 500,
+            batch_max: 1,
         }
     }
 }

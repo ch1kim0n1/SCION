@@ -1,0 +1,3 @@
+independent     10 writers:    10 acked,      5.9 lands/s, p50   1150.9 ms, p99   1707.6 ms, retries 0, conflicts 0, dropped 0, lost 0, duplicates 0
+independent     50 writers:    50 acked,      4.3 lands/s, p50   9293.9 ms, p99  11511.2 ms, retries 87, conflicts 0, dropped 0, lost 0, duplicates 0
+independent    100 writers:   100 acked,      1.2 lands/s, p50  61925.3 ms, p99  86681.4 ms, retries 1722, conflicts 0, dropped 0, lost 0, duplicates 0

@@ -11,6 +11,7 @@ pub mod hooks;
 pub mod types;
 
 mod apply;
+mod batch;
 mod bootstrap;
 mod conflict;
 mod create;
@@ -24,6 +25,7 @@ mod rebase;
 mod refs;
 mod tree;
 
+pub use batch::LandBatcher;
 pub use config::{HistoryConfig, LandConfig};
 pub use graph_compute::{compute_commit_graph, compute_fp_merges};
 pub use history::History;

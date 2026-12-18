@@ -296,18 +296,15 @@ pub async fn land(
         ref_name: ref_name.clone(),
         head,
     };
-    let result = ctx
-        .history
-        .land(
-            LandRequest {
-                ref_name,
-                head,
-                allow_empty: m.allow_empty,
-            },
-            &who,
-            &source,
-        )
-        .await;
+    let req = LandRequest {
+        ref_name,
+        head,
+        allow_empty: m.allow_empty,
+    };
+    let result = match &ctx.lander {
+        Some(b) => b.land(req, &who, &source).await,
+        None => ctx.history.land(req, &who, &source).await,
+    };
     let attempts = source.attempts.load(Ordering::Relaxed);
     note(&slot, |f| f.land_attempt = Some(attempts.max(1)));
     let result = result

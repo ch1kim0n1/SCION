@@ -79,6 +79,9 @@ pub struct LevelOpts {
     pub seed: u64,
     /// Land attempts per writer before it gives up.
     pub max_tries: u32,
+    /// Servers group-commit lands (`land.batch_max > 1`): the ref may advance fewer times
+    /// than there are acknowledgements, but never more.
+    pub batched: bool,
 }
 
 /// Result of one level.
@@ -114,10 +117,14 @@ pub struct LevelResult {
     pub p99_ms: f64,
     /// Maximum.
     pub max_ms: f64,
+    /// Ref versions consumed (fewer than `acknowledged` under group commit).
+    pub ref_advances: u64,
     /// Acknowledged changes missing from the final state.
     pub lost: Vec<String>,
     /// Changes applied more than once (or ref advances beyond the acknowledgements).
     pub duplicates: Vec<String>,
+    /// Why writers gave up (up to 5 distinct messages).
+    pub errors: Vec<String>,
 }
 
 impl LevelResult {
@@ -438,10 +445,19 @@ pub async fn run_level(c: &TestCluster, o: &LevelOpts, backend: &str) -> LevelRe
         .collect();
     let mut outs = Vec::new();
     let mut gave_up = 0;
+    let mut errors: Vec<String> = Vec::new();
     for t in tasks {
-        match t.await {
-            Ok(Ok(x)) => outs.push(x),
-            _ => gave_up += 1,
+        let e = match t.await {
+            Ok(Ok(x)) => {
+                outs.push(x);
+                continue;
+            }
+            Ok(Err(e)) => e,
+            Err(e) => format!("writer task failed: {e}"),
+        };
+        gave_up += 1;
+        if errors.len() < 5 && !errors.contains(&e) {
+            errors.push(e);
         }
     }
     let wall = t0.elapsed();
@@ -459,7 +475,8 @@ pub async fn run_level(c: &TestCluster, o: &LevelOpts, backend: &str) -> LevelRe
         .expect("get main")
         .expect("main exists");
     let advanced = row.version - v0;
-    if advanced != outs.len() as u64 {
+    let acked = outs.len() as u64;
+    if advanced > acked || (!o.batched && advanced != acked) {
         duplicates.push(format!(
             "main advanced {advanced} times for {} acknowledged lands",
             outs.len()
@@ -528,7 +545,9 @@ pub async fn run_level(c: &TestCluster, o: &LevelOpts, backend: &str) -> LevelRe
         p95_ms: pct(&lat, 95.0),
         p99_ms: pct(&lat, 99.0),
         max_ms: lat.last().copied().unwrap_or(0.0),
+        ref_advances: advanced,
         lost,
         duplicates,
+        errors,
     }
 }

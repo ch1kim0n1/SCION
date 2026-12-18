@@ -112,6 +112,8 @@ pub struct AppContext {
     pub authz: ObjectAuthorizer,
     /// Per-principal limits, also charged per id by multi-id calls (SPEC 10.5).
     pub(crate) rate_limits: Arc<Limits>,
+    /// Group-commit land front end when `land.batch_max > 1`.
+    pub lander: Option<Arc<scion_history::LandBatcher>>,
 }
 
 impl EpochSource for AppContext {
@@ -347,6 +349,8 @@ impl ServerApp {
 
         let limits = Limits::new(&config.rate_limit);
         let reload = config.policy.reload;
+        let lander = (config.land.batch_max > 1)
+            .then(|| scion_history::LandBatcher::new(history.clone(), config.land.batch_max));
         let ctx = Arc::new(AppContext {
             storage,
             objects,
@@ -364,6 +368,7 @@ impl ServerApp {
             config,
             authz,
             rate_limits: limits.clone(),
+            lander,
         });
         let mut tasks = vec![redactions.spawn_refresher(propagation_bound)];
         tasks.extend(crate::reload::spawn(&ctx.policy, metrics, reload));

@@ -3,7 +3,7 @@
 //! ```text
 //! land_writers [--levels 10,50,100,500,1000] [--max-writers N]
 //!              [--scenarios independent,same-file,overlap,dropped]
-//!              [--overlap-ceiling N] [--servers N] [--seed N] [--max-tries N]
+//!              [--overlap-ceiling N] [--servers N] [--seed N] [--max-tries N] [--land-batch N]
 //!              [--backend memory|durable] [--json FILE] [--markdown FILE]
 //! ```
 //!
@@ -69,6 +69,7 @@ async fn main() -> Result<()> {
     let overlap_ceiling: usize =
         take(&mut args, "--overlap-ceiling").map_or(Ok(100), |s| s.parse())?;
     let servers: usize = take(&mut args, "--servers").map_or(Ok(3), |s| s.parse())?;
+    let land_batch: usize = take(&mut args, "--land-batch").map_or(Ok(1), |s| s.parse())?;
     let seed: u64 = take(&mut args, "--seed").map_or(Ok(1), |s| s.parse())?;
     let max_tries: u32 = take(&mut args, "--max-tries").map_or(Ok(100_000), |s| s.parse())?;
     let scenarios: Vec<Scenario> = take(&mut args, "--scenarios")
@@ -110,7 +111,8 @@ async fn main() -> Result<()> {
             let c = TestCluster::start(
                 ClusterOpts::new(backend.clone())
                     .with_servers(servers)
-                    .with_daemon(false),
+                    .with_daemon(false)
+                    .with_land_batch(land_batch),
             )
             .await;
             let r = run_level(
@@ -120,6 +122,7 @@ async fn main() -> Result<()> {
                     scenario,
                     seed,
                     max_tries,
+                    batched: land_batch > 1,
                 },
                 backend.as_str(),
             )
@@ -139,6 +142,9 @@ async fn main() -> Result<()> {
                 r.lost.len(),
                 r.duplicates.len()
             );
+            for e in &r.errors {
+                eprintln!("  error: {e}");
+            }
             results.push(r);
             drop(c);
         }
@@ -156,6 +162,7 @@ async fn main() -> Result<()> {
         "command": command,
         "backend": backend_name,
         "servers_sharing_storage": servers,
+        "land_batch_max": land_batch,
         "seed": seed,
         "hardware": hardware(),
         "build": if cfg!(debug_assertions) { "debug" } else { "release" },

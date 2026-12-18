@@ -128,6 +128,18 @@ impl ClusterOpts {
         self
     }
 
+    /// Group-commit lands: up to `n` lands per ref CAS on each server (`land.batch_max`).
+    pub fn with_land_batch(mut self, n: usize) -> Self {
+        let prev = self.server.tweak.take();
+        self.server.tweak = Some(Arc::new(move |c| {
+            if let Some(p) = &prev {
+                p(c);
+            }
+            c.land.batch_max = n;
+        }));
+        self
+    }
+
     /// Start (or not) the daemon.
     pub fn with_daemon(mut self, on: bool) -> Self {
         self.daemon = on;
