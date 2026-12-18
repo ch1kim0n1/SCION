@@ -10,6 +10,7 @@
 //!   crash) fails the call after its effect, and `FailAfter` returns UNAVAILABLE/`injected`
 //!   after the effect ("committed, response lost").
 
+use crate::ChainedAudit;
 use crate::blob::BlobStore;
 use crate::meta::MetaStore;
 use crate::types::*;
@@ -528,6 +529,15 @@ impl<M: MetaStore> MetaStore for InstrumentedMeta<M> {
     }
     async fn audit_log(&self, limit: usize) -> Result<Vec<AuditRow>> {
         let out = meta_call!(self, "audit_log", self.inner.audit_log(limit));
+        self.rows(out.len());
+        Ok(out)
+    }
+    async fn audit_chain(&self, after_seq: u64, limit: usize) -> Result<Vec<ChainedAudit>> {
+        let out = meta_call!(
+            self,
+            "audit_chain",
+            self.inner.audit_chain(after_seq, limit)
+        );
         self.rows(out.len());
         Ok(out)
     }

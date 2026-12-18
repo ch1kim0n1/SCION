@@ -396,6 +396,9 @@ impl MetaStore for StagingMeta {
     async fn audit_log(&self, limit: usize) -> Result<Vec<AuditRow>> {
         self.inner.audit_log(limit).await
     }
+    async fn audit_chain(&self, after_seq: u64, limit: usize) -> Result<Vec<crate::ChainedAudit>> {
+        self.inner.audit_chain(after_seq, limit).await
+    }
 }
 
 #[async_trait]

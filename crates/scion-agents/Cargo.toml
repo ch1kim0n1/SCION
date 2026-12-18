@@ -13,6 +13,7 @@ workspace = true
 
 [dependencies]
 scion-core = { workspace = true }
+scion-merge = { workspace = true }
 scion-object = { workspace = true }
 scion-proto = { workspace = true }
 scion-wc = { workspace = true }
@@ -30,5 +31,6 @@ tempfile = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+anyhow = { workspace = true }
 scion-conformance = { workspace = true }
 scion-server = { workspace = true, features = ["testing"] }

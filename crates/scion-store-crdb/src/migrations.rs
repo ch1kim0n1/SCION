@@ -159,4 +159,12 @@ CREATE INDEX IF NOT EXISTS changesets_roots ON changesets (repo_id) WHERE genera
 ALTER TABLE changesets ADD COLUMN IF NOT EXISTS fp_merges INT8 NULL;
 "#,
     ),
+    (
+        // Hash-chained audit log (scion_store::audit_chain): NULL for rows written before the
+        // column existed; the chain starts at the first hashed row.
+        "0005_audit_chain",
+        r#"
+ALTER TABLE audit_log ADD COLUMN IF NOT EXISTS hash BYTES NULL;
+"#,
+    ),
 ];

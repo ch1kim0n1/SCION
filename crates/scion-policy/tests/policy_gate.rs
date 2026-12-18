@@ -38,6 +38,7 @@ fn gates_parse_resolve_groups_and_change_the_epoch() {
             required_checks: vec!["lint".into(), "test".into()],
             required_approvals: 2,
             check_inputs: Default::default(),
+            reporter_keys: Default::default(),
         })
     );
     let dev = RefName::parse("dev").unwrap();
@@ -56,8 +57,40 @@ fn unsatisfiable_or_dangling_gates_are_rejected() {
         "[refs.main]\nrequired_approvals = 1\n",
         "[refs.main]\napprovers = [\"group:eng\"]\n",
         "[refs.main]\nrequired_checks = [\"\"]\ncheck_reporters = [\"service:ci\"]\n",
+        "[refs.main]\nreporter_keys = { \"service:ci\" = \"AAAA\" }\n",
+        "[refs.main]\nrequired_checks = [\"t\"]\ncheck_reporters = [\"service:ci\"]\n\
+         reporter_keys = { \"service:ci\" = \"not base64!\" }\n",
+        "[refs.main]\nrequired_checks = [\"t\"]\ncheck_reporters = [\"service:ci\"]\n\
+         reporter_keys = { \"service:ci\" = \"AAAA\" }\n",
     ] {
         let r = Policy::parse(&format!("{BASE}{bad}"));
         assert!(matches!(r, Err(PolicyError::BadGate(_))), "{bad}: {r:?}");
     }
+}
+
+#[test]
+fn reporter_keys_parse_to_raw_ed25519_keys() {
+    // 32 bytes of 0x01, base64.
+    let key = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=";
+    let p = Policy::parse(&format!(
+        "{BASE}[refs.main]\nrequired_checks = [\"t\"]\ncheck_reporters = [\"service:ci\"]\n\
+         reporter_keys = {{ \"service:ci\" = \"{key}\" }}\n"
+    ))
+    .unwrap();
+    let rule = p.land_gate(&RefName::main()).unwrap();
+    assert_eq!(rule.reporter_keys.get("service:ci"), Some(&[1u8; 32]));
+}
+
+#[test]
+fn reporter_key_rotation_changes_the_epoch() {
+    let with_key = |key: &str| {
+        Policy::parse(&format!(
+            "{BASE}[refs.main]\nrequired_checks = [\"t\"]\ncheck_reporters = [\"service:ci\"]\n\
+             reporter_keys = {{ \"service:ci\" = \"{key}\" }}\n"
+        ))
+        .unwrap()
+    };
+    let one = with_key("AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=");
+    let two = with_key("AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=");
+    assert_ne!(one.epoch(), two.epoch());
 }

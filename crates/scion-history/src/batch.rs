@@ -32,10 +32,12 @@
 //! above 1.
 
 use crate::history::History;
-use crate::hooks::{EagerHook, LandAuthorizer, LandAuthorizerSource, LandGate};
+use crate::hooks::{
+    EagerHook, LandAttemptOutcome, LandAuthorizer, LandAuthorizerSource, LandGate, WriteAuthorizer,
+};
 use crate::land::full_jitter;
 use crate::refs::ref_not_found;
-use crate::types::{ChangesetRecord, LandRequest, LandResult};
+use crate::types::{ChangesetRecord, CreateRequest, Created, LandRequest, LandResult};
 use futures::future::try_join_all;
 use parking_lot::Mutex;
 use rand::SeedableRng;
@@ -76,6 +78,27 @@ impl LandBatcher {
             max_batch: max_batch.max(1),
             queues: Mutex::new(HashMap::new()),
         })
+    }
+
+    /// [`History::create_changeset`] with every write staged and published by one flush:
+    /// one strong existence and redaction read, one object insert and one changeset
+    /// transaction, instead of a transaction per tree, Meta and history node. A failure before
+    /// the flush writes nothing; the flush's writes are idempotent, so a retry is safe.
+    pub async fn create_changeset(
+        &self,
+        req: CreateRequest,
+        who: &Principal,
+        authz: &dyn WriteAuthorizer,
+    ) -> Result<Created> {
+        let h = &self.history;
+        let (staging, storage) = Staging::new(h.objects.storage());
+        let mut repo_cfg = h.objects.config().clone();
+        repo_cfg.defer_existence_check = true;
+        let repo = ObjectRepo::new(storage, repo_cfg).with_clock(h.clock.clone());
+        let sh = h.over(repo.clone(), (self.eager_for)(repo));
+        let created = sh.create_changeset(req, who, authz).await?;
+        staging.flush().await?;
+        Ok(created)
     }
 
     /// Land through the ref's combiner. Semantics as documented on the module.
@@ -323,7 +346,11 @@ async fn run_batch(h: &History, eager_for: &EagerFactory, batch: Vec<Item>) {
     let cfg = &h.cfg.land;
     let mut rng = ChaCha8Rng::seed_from_u64(cfg.rng_seed.unwrap_or(0) ^ batch.len() as u64);
     let mut replies: Vec<Option<Result<LandResult>>> = batch.iter().map(|_| None).collect();
+    let started = tokio::time::Instant::now();
+    let mut attempts = 0u32;
+    let mut was_idempotent: BTreeSet<usize> = BTreeSet::new();
     for attempt in 1..=cfg.max_attempts.max(1) {
+        attempts = attempt;
         let row = match h.meta().get_ref(&name).await {
             Ok(Some(r)) => r,
             Ok(None) => {
@@ -373,6 +400,7 @@ async fn run_batch(h: &History, eager_for: &EagerFactory, batch: Vec<Item>) {
             }
         }
         for (idx, rec) in idempotent {
+            was_idempotent.insert(idx);
             replies[idx] = Some(Ok(LandResult {
                 target: tip,
                 version,
@@ -450,6 +478,12 @@ async fn run_batch(h: &History, eager_for: &EagerFactory, batch: Vec<Item>) {
                     n = accepted.len(),
                     "land batch lost the CAS; retrying"
                 );
+                h.land_observer.attempt(
+                    &name,
+                    attempt,
+                    &LandAttemptOutcome::CasMismatch,
+                    started.elapsed(),
+                );
                 let delay = full_jitter(&mut rng, cfg.backoff_base, cfg.backoff_max, attempt);
                 tokio::time::sleep(delay).await;
             }
@@ -468,10 +502,16 @@ async fn run_batch(h: &History, eager_for: &EagerFactory, batch: Vec<Item>) {
             name.as_str()
         ),
     );
-    for (item, reply) in batch.into_iter().zip(replies) {
-        let _ = item
-            .reply
-            .send(reply.unwrap_or_else(|| Err(contention.clone())));
+    let elapsed = started.elapsed();
+    for (i, (item, reply)) in batch.into_iter().zip(replies).enumerate() {
+        let reply = reply.unwrap_or_else(|| Err(contention.clone()));
+        let outcome = match &reply {
+            Ok(_) if was_idempotent.contains(&i) => LandAttemptOutcome::Idempotent,
+            Ok(_) => LandAttemptOutcome::Committed,
+            Err(e) => LandAttemptOutcome::Failed(e.code),
+        };
+        h.land_observer.attempt(&name, attempts, &outcome, elapsed);
+        let _ = item.reply.send(reply);
     }
 }
 

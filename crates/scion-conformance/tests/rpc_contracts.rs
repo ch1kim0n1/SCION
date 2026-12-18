@@ -1683,6 +1683,7 @@ async fn case_land_gate(env: &Env, via: Via, method: &str) {
                 check: "ci/test".into(),
                 passed: true,
                 detail: String::new(),
+                signature: Vec::new(),
             };
             check_err(
                 &alice.write().record_check(req(&cs)).await.unwrap_err(),

@@ -68,6 +68,9 @@ pub(crate) enum Outcome<'a> {
         hunk: ConflictHunk,
         ours: Vec<&'a [u8]>,
         theirs: Vec<&'a [u8]>,
+        /// Each side's hunks inside the region (base ranges are absolute).
+        ours_hunks: Vec<Hunk>,
+        theirs_hunks: Vec<Hunk>,
     },
 }
 
@@ -216,6 +219,8 @@ pub(crate) fn analyze<'a>(base: &'a [u8], ours: &'a [u8], theirs: &'a [u8]) -> A
                     },
                     ours: ot,
                     theirs: tt,
+                    ours_hunks: oh.iter().map(|h| (*h).clone()).collect(),
+                    theirs_hunks: th.iter().map(|h| (*h).clone()).collect(),
                 }
             }
         };

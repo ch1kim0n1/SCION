@@ -1,0 +1,83 @@
+# Prometheus alerting rules for scion-server (PRODUCTION_READINESS P-OPS-1).
+# Each alert names its runbook section in docs/operations/runbooks.md.
+# Validate with: promtool check rules deploy/prometheus/scion-alerts.yml
+groups:
+  - name: scion-availability
+    rules:
+      - alert: ScionServerDown
+        expr: up{job="scion-server"} == 0
+        for: 2m
+        labels: {severity: page}
+        annotations:
+          summary: "scion-server {{ $labels.instance }} is not scraping"
+          runbook: "docs/operations/runbooks.md#scionserverdown"
+
+      - alert: ScionUnavailableErrors
+        # UNAVAILABLE is the storage-failure and contention class (SPEC 16.1); clients retry it,
+        # so a sustained rate means users are waiting.
+        expr: |
+          sum(rate(scion_rpc_duration_seconds_count{code="UNAVAILABLE"}[5m]))
+            / clamp_min(sum(rate(scion_rpc_duration_seconds_count[5m])), 1e-9) > 0.02
+        for: 10m
+        labels: {severity: page}
+        annotations:
+          summary: "More than 2% of RPCs fail UNAVAILABLE"
+          runbook: "docs/operations/runbooks.md#scionunavailableerrors"
+
+      - alert: ScionIntegrityFailure
+        # SPEC 16.1 class 7: stored bytes do not match their id. Never expected; always page.
+        expr: increase(scion_integrity_failures_total[5m]) > 0
+        labels: {severity: page}
+        annotations:
+          summary: "Integrity failure on tier {{ $labels.tier }}"
+          runbook: "docs/operations/runbooks.md#scionintegrityfailure"
+
+  - name: scion-integration
+    rules:
+      - alert: ScionLandLatencyHigh
+        expr: |
+          histogram_quantile(0.99, sum by (le) (rate(scion_land_duration_seconds_bucket[5m]))) > 10
+        for: 15m
+        labels: {severity: ticket}
+        annotations:
+          summary: "Land p99 above 10 s"
+          runbook: "docs/operations/runbooks.md#scionlandlatencyhigh"
+
+      - alert: ScionLandFailures
+        # Failed lands other than client-caused outcomes; MERGE_CONFLICT and permission errors
+        # appear as RPC codes, not here, when the land was rejected before an attempt.
+        expr: |
+          sum(rate(scion_land_attempts{result="failed"}[10m]))
+            / clamp_min(sum(rate(scion_land_attempts{result=~"committed|idempotent|failed"}[10m])), 1e-9) > 0.2
+        for: 15m
+        labels: {severity: ticket}
+        annotations:
+          summary: "More than 20% of lands fail"
+          runbook: "docs/operations/runbooks.md#scionlandfailures"
+
+      - alert: ScionRefContention
+        expr: sum by (ref) (rate(scion_ref_cas_failures_total[5m])) > 5
+        for: 15m
+        labels: {severity: ticket}
+        annotations:
+          summary: "Ref {{ $labels.ref }} loses more than 5 CAS races per second"
+          runbook: "docs/operations/runbooks.md#scionrefcontention"
+
+  - name: scion-background
+    rules:
+      - alert: ScionDeriveBacklog
+        expr: max by (type) (scion_derive_backlog) > 1000
+        for: 30m
+        labels: {severity: ticket}
+        annotations:
+          summary: "Derived type {{ $labels.type }} backlog above 1000"
+          runbook: "docs/operations/runbooks.md#scionderivebacklog"
+
+      - alert: ScionRedactionLag
+        # SPEC 13.3: redactions must reach every tier within the propagation bound.
+        expr: max by (tier) (scion_redaction_lag_seconds) > 300
+        for: 5m
+        labels: {severity: page}
+        annotations:
+          summary: "Redaction propagation on {{ $labels.tier }} lags more than 5 minutes"
+          runbook: "docs/operations/runbooks.md#scionredactionlag"

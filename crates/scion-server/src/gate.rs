@@ -53,6 +53,9 @@ pub struct CheckRecord {
     pub detail: String,
     /// The revision the reporter named.
     pub revision: String,
+    /// Hex Ed25519 attestation signature (empty when the gate requires none).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub signature: String,
 }
 
 /// One approval record.
@@ -263,8 +266,38 @@ fn principal(s: &str) -> Option<Principal> {
     Principal::parse(s).ok()
 }
 
+/// The attestation bytes of `c` for ref `r` in this server's repository.
+fn attestation(ctx: &AppContext, r: &RefName, c: &CheckRecord) -> Vec<u8> {
+    scion_core::attest::check_attestation(
+        &ctx.config.server.repo,
+        r.as_str(),
+        &c.revision,
+        &c.check,
+        c.passed,
+        &c.detail,
+    )
+}
+
+/// Does `c` carry a valid signature by its reporter's key in `rule`? True when the rule
+/// requires no signatures.
+fn attested(ctx: &AppContext, rule: &LandGateRule, r: &RefName, c: &CheckRecord) -> bool {
+    if rule.reporter_keys.is_empty() {
+        return true;
+    }
+    let (Some(key), Ok(sig)) = (
+        rule.reporter_keys.get(&c.reporter),
+        hex::decode(&c.signature),
+    ) else {
+        return false;
+    };
+    scion_auth::attest::verify(key, &attestation(ctx, r, c), &sig)
+}
+
 /// Record a check result for `revision`: bound to its root tree, or to the content of the
 /// check's declared inputs (see [`check_subject`]). Returns the subject and log index.
+/// When the gate lists `reporter_keys`, `signature` must be the reporter's valid
+/// attestation signature (PERMISSION_DENIED otherwise).
+#[allow(clippy::too_many_arguments)]
 pub async fn record_check(
     ctx: &AppContext,
     who: &Principal,
@@ -273,6 +306,7 @@ pub async fn record_check(
     check: &str,
     passed: bool,
     detail: &str,
+    signature: &[u8],
 ) -> Result<(Vec<u8>, u32)> {
     let policy = ctx.policy.current();
     let Some(rule) = policy.land_gate(r) else {
@@ -300,7 +334,15 @@ pub async fn record_check(
         passed,
         detail: detail.to_owned(),
         revision: revision.to_text(),
+        signature: hex::encode(signature),
     };
+    if !attested(ctx, &rule, r, &rec) {
+        return Err(ScionError::permission_denied(format!(
+            "{who}: the gate of {} requires a check result signed by the reporter's key \
+             (reporter_keys); the signature is missing or invalid",
+            r.as_str()
+        )));
+    }
     let value =
         serde_json::to_vec(&rec).map_err(|e| ScionError::invalid("encode", e.to_string()))?;
     let subject = check_subject(&ctx.history, &rule, check, &tree).await?;
@@ -416,10 +458,10 @@ pub async fn evaluate(
         let on = subject_text(&subject);
         let recs: Vec<CheckRecord> =
             read_all(ctx, CHECK_TYPE, &subject, &check_extra(check)).await?;
-        let latest = recs
-            .into_iter()
-            .rev()
-            .find(|c| principal(&c.reporter).is_some_and(|p| policy.can_report_checks(&p, r)));
+        let latest = recs.into_iter().rev().find(|c| {
+            principal(&c.reporter).is_some_and(|p| policy.can_report_checks(&p, r))
+                && attested(ctx, &rule, r, c)
+        });
         let st = match latest {
             Some(c) => CheckState {
                 check: check.clone(),

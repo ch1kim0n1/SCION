@@ -21,6 +21,26 @@ pub(crate) async fn review(ctx: &mut Ctx<'_>, a: &ReviewArgs) -> CliResult<Reply
         if !a.passed && !a.failed {
             return Err(super::error::usage("--check needs --passed or --failed"));
         }
+        let signature = match (&a.sign_key, &a.repo) {
+            (Some(path), Some(repo)) => {
+                let text = std::fs::read_to_string(path)
+                    .map_err(|e| super::error::usage(format!("reading {}: {e}", path.display())))?;
+                let seed = hex::decode(text.trim())
+                    .ok()
+                    .and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok())
+                    .ok_or_else(|| super::error::usage("--sign-key must hold 64 hex characters"))?;
+                let msg = scion_core::attest::check_attestation(
+                    repo,
+                    &a.ref_name,
+                    &head.to_text(),
+                    check,
+                    a.passed,
+                    &a.detail,
+                );
+                scion_auth::attest::sign(&seed, &msg).to_vec()
+            }
+            _ => Vec::new(),
+        };
         client
             .write()
             .record_check(v1::RecordCheckRequest {
@@ -29,6 +49,7 @@ pub(crate) async fn review(ctx: &mut Ctx<'_>, a: &ReviewArgs) -> CliResult<Reply
                 check: check.clone(),
                 passed: a.passed,
                 detail: a.detail.clone(),
+                signature,
             })
             .await
             .map_err(|s| error_from_status(&s))?;

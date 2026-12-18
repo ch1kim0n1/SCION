@@ -6,6 +6,7 @@
 //! registry used by the failure-injection tests (SPEC 19.0).
 #![warn(missing_docs)]
 
+pub mod attest;
 pub mod clock;
 pub mod conflict;
 pub mod error;

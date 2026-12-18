@@ -126,6 +126,8 @@ struct GateRule {
     checks: Vec<String>,
     /// Declared inputs of a check: sorted, deduplicated repository paths (no leading `/`).
     inputs: BTreeMap<String, Vec<String>>,
+    /// Reporter principal id string -> Ed25519 public key.
+    reporter_keys: BTreeMap<String, [u8; 32]>,
     reporters: Grant,
     approvals: u32,
     approvers: Grant,
@@ -143,6 +145,9 @@ pub struct LandGateRule {
     /// of those paths, not to the whole tree, so a land elsewhere does not make it stale.
     /// Checks without an entry bind to the whole tree.
     pub check_inputs: BTreeMap<String, Vec<String>>,
+    /// Reporter principal id string -> Ed25519 public key. Non-empty: every counted check
+    /// result must carry a valid signature by its reporter's key (attestation).
+    pub reporter_keys: BTreeMap<String, [u8; 32]>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -210,6 +215,10 @@ struct RawRefRule {
     check_reporters: Vec<String>,
     #[serde(default)]
     check_inputs: BTreeMap<String, Vec<String>>,
+    /// Reporter principal id -> base64 Ed25519 public key. When set, check results must carry
+    /// a signature by the reporter's key (scion_core::attest).
+    #[serde(default)]
+    reporter_keys: BTreeMap<String, String>,
     #[serde(default)]
     required_approvals: u32,
     #[serde(default)]
@@ -487,6 +496,16 @@ impl Canon {
                 }
             }
         }
+        // Reporter keys are part of the policy: rotating one must advance the epoch and make
+        // evidence signed with the old key stop counting.
+        if !g.reporter_keys.is_empty() {
+            self.tag(b'K');
+            self.count(g.reporter_keys.len());
+            for (reporter, key) in &g.reporter_keys {
+                self.bytes(reporter.as_bytes());
+                self.bytes(key);
+            }
+        }
     }
     fn opt_grant(&mut self, g: &Option<Grant>) {
         match g {
@@ -611,6 +630,7 @@ impl Policy {
                 if !r.check_reporters.is_empty()
                     || !r.approvers.is_empty()
                     || !r.check_inputs.is_empty()
+                    || !r.reporter_keys.is_empty()
                 {
                     return Err(PolicyError::BadGate(format!(
                         "{key}: check_reporters/approvers without required_checks/required_approvals"
@@ -656,9 +676,19 @@ impl Policy {
                     norm.dedup();
                     inputs.insert(check.clone(), norm);
                 }
+                let mut reporter_keys = BTreeMap::new();
+                for (who, b64) in &r.reporter_keys {
+                    let raw = base64_decode(b64).ok_or_else(|| {
+                        PolicyError::BadGate(format!(
+                            "{key}: reporter_keys[{who:?}] is not base64 of a 32-byte Ed25519 key"
+                        ))
+                    })?;
+                    reporter_keys.insert(who.clone(), raw);
+                }
                 Some(GateRule {
                     checks,
                     inputs,
+                    reporter_keys,
                     reporters: make_grant(&r.check_reporters, &closure)?,
                     approvals: r.required_approvals,
                     approvers: make_grant(&r.approvers, &closure)?,
@@ -782,6 +812,7 @@ impl Policy {
                 required_checks: g.checks.clone(),
                 required_approvals: g.approvals,
                 check_inputs: g.inputs.clone(),
+                reporter_keys: g.reporter_keys.clone(),
             })
     }
 
@@ -895,6 +926,15 @@ fn gate_input_path(key: &str, p: &str) -> Result<String, PolicyError> {
             "{key}: bad check_inputs path {p:?} (non-root, no empty, . or .. components)"
         )))
     }
+}
+
+/// Standard base64 of exactly 32 bytes.
+fn base64_decode(s: &str) -> Option<[u8; 32]> {
+    use base64::Engine as _;
+    let raw = base64::engine::general_purpose::STANDARD
+        .decode(s.trim())
+        .ok()?;
+    <[u8; 32]>::try_from(raw.as_slice()).ok()
 }
 
 #[cfg(test)]

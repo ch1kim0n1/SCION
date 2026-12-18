@@ -749,6 +749,65 @@ async fn external_crdb_audit_seq_is_monotonic() {
     );
 }
 
+/// The audit log is hash-chained in commit order, including rows written by `redact`,
+/// `cas_ref` and concurrent appends; editing or deleting a stored row breaks verification.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn external_crdb_audit_chain_detects_tampering() {
+    let Some(url) = gate("external_crdb_audit_chain_detects_tampering") else {
+        return;
+    };
+    let store = fresh(&url).await;
+    store.append_audit(audit(1)).await.unwrap();
+    let a = blob_row(b"chained a");
+    store.insert_object(a.clone()).await.unwrap();
+    store
+        .redact(RedactTxn {
+            ids: vec![a.id],
+            reason: "leak".to_owned(),
+            actor: "github:admin".to_owned(),
+            at: t(2),
+            purge_after: t(1000),
+        })
+        .await
+        .unwrap();
+    let mut c = cas(&RefName::main(), RefExpect::Absent, cs_id(1));
+    c.audit = Some(audit(3));
+    store.cas_ref(c).await.unwrap();
+    let handles: Vec<_> = (10..30u64)
+        .map(|n| {
+            let s = store.clone();
+            tokio::spawn(async move { s.append_audit(audit(n)).await })
+        })
+        .collect();
+    for h in handles {
+        h.await.unwrap().unwrap();
+    }
+    let chain = store.audit_chain(0, 1000).await.unwrap();
+    assert_eq!(chain.len(), 23);
+    assert!(chain.iter().all(|r| r.hash.is_some()));
+    assert_eq!(
+        scion_store::verify_audit_chain(&chain),
+        Vec::<String>::new()
+    );
+    // A window verifies on its own from its first row.
+    assert!(scion_store::verify_audit_chain(&store.audit_chain(10, 5).await.unwrap()).is_empty());
+
+    let db = current_db(&store);
+    let sql = raw(&url, Some(&db)).await;
+    sql.execute("UPDATE audit_log SET reason = 'edited' WHERE seq = 5", &[])
+        .await
+        .unwrap();
+    let bad = scion_store::verify_audit_chain(&store.audit_chain(0, 1000).await.unwrap());
+    assert_eq!(bad.len(), 1, "{bad:?}");
+    assert!(bad[0].starts_with("audit seq 5"), "{bad:?}");
+
+    sql.execute("DELETE FROM audit_log WHERE seq = 9", &[])
+        .await
+        .unwrap();
+    let bad = scion_store::verify_audit_chain(&store.audit_chain(0, 1000).await.unwrap());
+    assert!(bad.iter().any(|e| e.starts_with("audit seq 10")), "{bad:?}");
+}
+
 /// cas_ref checks the expected version before validating the landed list, like the in-memory
 /// store: a mismatch wins over a duplicate change id, which is otherwise INVALID_ARGUMENT.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -90,6 +90,11 @@ pub enum Violation {
         /// The ref name.
         name: String,
     },
+    /// The audit log's hash chain is broken (an audit row was edited, removed or reordered).
+    AuditChain {
+        /// What [`crate::verify_audit_chain`] reported.
+        detail: String,
+    },
 }
 
 /// Eager types stored somewhere other than the `derived` table, or not required everywhere.
@@ -657,6 +662,18 @@ pub async fn fsck(objects: &ObjectRepo, opts: &FsckOptions) -> Result<Vec<Violat
                 name: r.name.as_str().to_owned(),
             });
         }
+    }
+    let mut chain = Vec::new();
+    loop {
+        let after = chain.last().map_or(0, |r: &crate::ChainedAudit| r.seq);
+        let page = meta.audit_chain(after, 10_000).await?;
+        if page.is_empty() {
+            break;
+        }
+        chain.extend(page);
+    }
+    for detail in crate::verify_audit_chain(&chain) {
+        ck.push(Violation::AuditChain { detail });
     }
     if opts.verify_bytes {
         ck.verify_live_area().await?;

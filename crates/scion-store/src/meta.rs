@@ -4,6 +4,7 @@
 //! Infrastructure failures are UNAVAILABLE (subcode `store_unavailable`, `txn_retry` or
 //! `injected*`) and never leave partial effects.
 
+use crate::ChainedAudit;
 use crate::types::*;
 use async_trait::async_trait;
 use scion_core::{ChangeId, ObjectId, Result};
@@ -131,6 +132,17 @@ pub trait MetaStore: Send + Sync + 'static {
     async fn append_audit(&self, row: AuditRow) -> Result<()>;
     /// The most recent audit rows, newest last, at most `limit`.
     async fn audit_log(&self, limit: usize) -> Result<Vec<AuditRow>>;
+    /// Audit rows with `seq > after_seq`, oldest first, at most `limit`, with their stored
+    /// chain hashes. The default chains the rows on read (stores without a stored chain, such
+    /// as the in-memory store, are not tamper-evident; the durable store overrides this).
+    async fn audit_chain(&self, after_seq: u64, limit: usize) -> Result<Vec<ChainedAudit>> {
+        let all = self.audit_log(usize::MAX).await?;
+        Ok(crate::chain_rows([0; 32], 1, &all)
+            .into_iter()
+            .filter(|r| r.seq > after_seq)
+            .take(limit)
+            .collect())
+    }
 }
 
 /// Forwarding impl so decorators can wrap shared handles.
@@ -268,5 +280,8 @@ impl<T: MetaStore + ?Sized> MetaStore for Arc<T> {
     }
     async fn audit_log(&self, limit: usize) -> Result<Vec<AuditRow>> {
         (**self).audit_log(limit).await
+    }
+    async fn audit_chain(&self, after_seq: u64, limit: usize) -> Result<Vec<ChainedAudit>> {
+        (**self).audit_chain(after_seq, limit).await
     }
 }

@@ -188,6 +188,37 @@ pub(crate) async fn execute(
     tx.execute(&st, params).await
 }
 
+/// Largest row count whose generated statement text is prepared through the per-connection
+/// cache; larger batches are prepared unnamed per call, so the cache holds at most this many
+/// texts per statement shape.
+pub(crate) const CACHED_ROWS: usize = 16;
+
+/// [`query`] for a statement generated for `rows` rows (see [`CACHED_ROWS`]).
+pub(crate) async fn query_rows(
+    tx: &deadpool_postgres::Transaction<'_>,
+    sql: &str,
+    rows: usize,
+    params: Params<'_>,
+) -> Result<Vec<Row>, tokio_postgres::Error> {
+    if rows <= CACHED_ROWS {
+        return query(tx, sql, params).await;
+    }
+    tx.query(sql, params).await
+}
+
+/// [`execute`] for a statement generated for `rows` rows (see [`CACHED_ROWS`]).
+pub(crate) async fn execute_rows(
+    tx: &deadpool_postgres::Transaction<'_>,
+    sql: &str,
+    rows: usize,
+    params: Params<'_>,
+) -> Result<u64, tokio_postgres::Error> {
+    if rows <= CACHED_ROWS {
+        return execute(tx, sql, params).await;
+    }
+    tx.execute(sql, params).await
+}
+
 /// Run a (cached) prepared query outside an explicit transaction (follower reads).
 pub(crate) async fn query_implicit(
     c: &Object,

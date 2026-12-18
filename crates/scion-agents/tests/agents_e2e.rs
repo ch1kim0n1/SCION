@@ -94,6 +94,7 @@ fn ci_build(ci: ScionClient) -> impl Fn(ObjectId) -> BoxFuture<'static, Outcome>
                     check: "ci/build".into(),
                     passed: ok,
                     detail: "e2e".into(),
+                    signature: Vec::new(),
                 })
                 .await
                 .unwrap();

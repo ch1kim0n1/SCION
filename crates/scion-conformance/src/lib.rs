@@ -6,6 +6,7 @@ mod cluster;
 pub mod invariants;
 pub mod landbench;
 mod seed;
+pub mod soak;
 mod support;
 
 pub use cluster::{Backend, ClusterOpts, TestCluster, Via};

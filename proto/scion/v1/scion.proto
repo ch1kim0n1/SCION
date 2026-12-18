@@ -527,6 +527,10 @@ message RecordCheckRequest {
   string check = 3;
   bool passed = 4;
   string detail = 5;  // e.g. a CI run URL; never content
+  // Ed25519 signature over scion_core::attest::check_attestation(repo, ref, revision text,
+  // check, passed, detail) by the reporter's key. Required when the ref's gate lists
+  // reporter_keys; ignored otherwise.
+  bytes signature = 6;
 }
 
 // An approval (or a request for changes) of the content of the stack ending at `head`, as it

@@ -1492,6 +1492,46 @@ async fn meta_concurrent_redactions(s: Arc<dyn MetaStore>) -> CaseResult {
 
 /// `commit_changesets`: a parent-before-child chain with path and derived rows, committed in
 /// one call, reads back like single commits; a repeat reports AlreadyExists.
+/// `audit_chain`: dense sequence numbers from 1 in append order, every row hashed, and the
+/// chain verifies (tamper detection itself is covered by the durable store's tests).
+async fn meta_audit_chain(s: Arc<dyn MetaStore>) -> CaseResult {
+    for n in 0..5u64 {
+        ok(
+            s.append_audit(AuditRow {
+                at: UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000 + n),
+                actor: "github:admin".into(),
+                action: format!("chain-{n}"),
+                target: "t".into(),
+                reason: "r".into(),
+                detail: String::new(),
+            })
+            .await,
+            "append_audit",
+        )?;
+    }
+    let chain = ok(s.audit_chain(0, 100).await, "audit_chain")?;
+    ensure_eq!(
+        chain.iter().map(|r| r.seq).collect::<Vec<_>>(),
+        vec![1u64, 2, 3, 4, 5],
+        "sequence numbers"
+    );
+    ensure!(chain.iter().all(|r| r.hash.is_some()), "every row hashed");
+    ensure_eq!(
+        crate::verify_audit_chain(&chain),
+        Vec::<String>::new(),
+        "chain verifies"
+    );
+    let tail = ok(s.audit_chain(3, 100).await, "audit_chain after 3")?;
+    ensure_eq!(
+        tail.iter()
+            .map(|r| r.row.action.clone())
+            .collect::<Vec<_>>(),
+        vec!["chain-3".to_owned(), "chain-4".to_owned()],
+        "after_seq window"
+    );
+    Ok(())
+}
+
 async fn meta_commit_changesets(s: Arc<dyn MetaStore>) -> CaseResult {
     let root = cs_row(b"batch root", 1, vec![]);
     let a = cs_row(b"batch a", 2, vec![root.id]);
@@ -1570,6 +1610,7 @@ where
     run_case!(fails, factory, "uploads", meta_uploads);
     run_case!(fails, factory, "changesets", meta_changesets);
     run_case!(fails, factory, "commit_changesets", meta_commit_changesets);
+    run_case!(fails, factory, "audit_chain", meta_audit_chain);
     run_case!(fails, factory, "object_paths", meta_object_paths);
     run_case!(fails, factory, "changesets_by_prefix", meta_prefix);
     run_case!(fails, factory, "refs_cas", meta_refs_cas);

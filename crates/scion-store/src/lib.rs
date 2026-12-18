@@ -11,6 +11,7 @@
 pub mod conformance;
 pub mod gc;
 
+mod audit_chain;
 mod blob;
 mod fsck;
 mod instrument;
@@ -23,6 +24,7 @@ mod staging;
 mod storage;
 mod types;
 
+pub use audit_chain::{ChainedAudit, audit_hash, chain_rows, verify_audit_chain};
 pub use blob::BlobStore;
 pub use fsck::{FsckOptions, Violation, fsck};
 pub use instrument::{CounterSnapshot, Counters, InstrumentedBlob, InstrumentedMeta};

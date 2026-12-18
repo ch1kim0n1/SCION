@@ -145,22 +145,19 @@ pub async fn create_changeset(
     let slot = log_slot(&req);
     let parts = CreateChangesetParts::try_from(req.get_ref()).map_status()?;
     let authz = PolicyWriteAuthz::new(ctx.policy.current(), who.clone());
-    let created = ctx
-        .history
-        .create_changeset(
-            CreateRequest {
-                parents: parts.parents,
-                delta: parts.delta,
-                meta: meta_fields(parts.meta),
-                change_id: parts.change_id,
-                expected_root_tree: parts.expected_root_tree,
-                import_mode: parts.import_mode,
-            },
-            &who,
-            &authz,
-        )
-        .await
-        .map_status()?;
+    let creq = CreateRequest {
+        parents: parts.parents,
+        delta: parts.delta,
+        meta: meta_fields(parts.meta),
+        change_id: parts.change_id,
+        expected_root_tree: parts.expected_root_tree,
+        import_mode: parts.import_mode,
+    };
+    let created = match &ctx.lander {
+        Some(l) => l.create_changeset(creq, &who, &authz).await,
+        None => ctx.history.create_changeset(creq, &who, &authz).await,
+    }
+    .map_status()?;
     note(&slot, |f| {
         f.changeset_id = Some(created.changeset_id.to_text())
     });
@@ -331,10 +328,18 @@ pub async fn record_check(
     let m = req.get_ref();
     let r = required_ref(&m.r#ref, "ref")?;
     let rev: ObjectId = required_id(&m.revision, "revision").map_status()?;
-    let (subject, index) =
-        crate::gate::record_check(ctx, &who, &r, &rev, &m.check, m.passed, &m.detail)
-            .await
-            .map_status()?;
+    let (subject, index) = crate::gate::record_check(
+        ctx,
+        &who,
+        &r,
+        &rev,
+        &m.check,
+        m.passed,
+        &m.detail,
+        &m.signature,
+    )
+    .await
+    .map_status()?;
     Ok(Response::new(v1::RecordEvidenceResponse { subject, index }))
 }
 

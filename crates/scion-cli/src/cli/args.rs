@@ -372,4 +372,11 @@ pub(crate) struct ReviewArgs {
     /// Link or note recorded with the check.
     #[arg(long, default_value = "", requires = "check")]
     pub detail: String,
+    /// Sign the check result with the Ed25519 seed in FILE (64 hex characters), for gates
+    /// that list this reporter in `reporter_keys`.
+    #[arg(long, value_name = "FILE", requires_all = ["check", "repo"])]
+    pub sign_key: Option<std::path::PathBuf>,
+    /// The server's repository name (part of the signed attestation).
+    #[arg(long, value_name = "NAME", requires = "sign_key")]
+    pub repo: Option<String>,
 }

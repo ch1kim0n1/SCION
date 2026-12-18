@@ -11,6 +11,7 @@ mod markers;
 mod merge3;
 mod myers;
 mod origins;
+mod regions;
 mod split;
 mod unified;
 
@@ -21,6 +22,7 @@ pub use markers::render_markers;
 pub use merge3::{Merge3, merge3};
 pub use myers::{Edit, myers};
 pub use origins::line_origins;
+pub use regions::{MergeRegion, RegionEdit, merge_regions};
 pub use split::split_lines;
 pub use unified::{TextHunk, unified_hunks};
 

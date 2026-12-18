@@ -118,6 +118,8 @@ pub struct LevelResult {
     pub p95_ms: f64,
     /// 99th percentile.
     pub p99_ms: f64,
+    /// Median time from start to the writer's first change created (0 with `prebuild`).
+    pub build_p50_ms: f64,
     /// Maximum.
     pub max_ms: f64,
     /// Ref versions consumed (fewer than `acknowledged` under group commit).
@@ -142,6 +144,8 @@ struct Outcome {
     change_id: Vec<u8>,
     head: ObjectId,
     latency: Duration,
+    /// Start to the first build done (zero with `prebuild`).
+    built: Duration,
     retries: u64,
     conflicts: u64,
     dropped: u64,
@@ -175,7 +179,7 @@ fn shared_file(writers: usize, filled: &dyn Fn(usize) -> Option<String>) -> Stri
     s
 }
 
-async fn upload(client: &ScionClient, blob: &[u8]) -> Result<(), tonic::Status> {
+pub(crate) async fn upload(client: &ScionClient, blob: &[u8]) -> Result<(), tonic::Status> {
     client
         .write()
         .upload_objects(futures::stream::iter(vec![v1::UploadItem {
@@ -187,7 +191,7 @@ async fn upload(client: &ScionClient, blob: &[u8]) -> Result<(), tonic::Status> 
         .map(|_| ())
 }
 
-async fn create(
+pub(crate) async fn create(
     client: &ScionClient,
     parent: &ObjectId,
     path: &str,
@@ -216,7 +220,7 @@ async fn create(
     ObjectId::from_bytes(&r.changeset_id).map_err(|e| tonic::Status::internal(e.to_string()))
 }
 
-async fn tip(client: &ScionClient) -> Result<ObjectId, tonic::Status> {
+pub(crate) async fn tip(client: &ScionClient) -> Result<ObjectId, tonic::Status> {
     let r = client
         .objects()
         .resolve_ref(v1::ResolveRefRequest {
@@ -228,7 +232,11 @@ async fn tip(client: &ScionClient) -> Result<ObjectId, tonic::Status> {
     ObjectId::from_bytes(&r.target).map_err(|e| tonic::Status::internal(e.to_string()))
 }
 
-async fn read(client: &ScionClient, at: &ObjectId, path: &str) -> Result<Vec<u8>, tonic::Status> {
+pub(crate) async fn read(
+    client: &ScionClient,
+    at: &ObjectId,
+    path: &str,
+) -> Result<Vec<u8>, tonic::Status> {
     use futures::StreamExt;
     let mut s = client
         .query()
@@ -281,12 +289,14 @@ async fn writer(
     let began = Instant::now();
     let (mut retries, mut conflicts, mut dropped) = (0u64, 0u64, 0u64);
     let mut attempt = 0u32;
+    let mut built = None;
     'build: loop {
         attempt += 1;
         let (head, cid) = match prebuilt.take() {
             Some(b) => b,
             None => build(&client, &o, w, &tok, attempt).await?,
         };
+        built.get_or_insert_with(|| began.elapsed());
         loop {
             if retries + conflicts >= u64::from(o.max_tries) {
                 return Err(format!("writer {w} gave up after {} tries", o.max_tries));
@@ -306,6 +316,7 @@ async fn writer(
                         change_id: cid,
                         head,
                         latency: began.elapsed(),
+                        built: built.unwrap_or_default(),
                         retries,
                         conflicts,
                         dropped,
@@ -558,6 +569,8 @@ pub async fn run_level(c: &TestCluster, o: &LevelOpts, backend: &str) -> LevelRe
     }
     let mut lat: Vec<f64> = outs.iter().map(|x| x.latency.as_secs_f64() * 1e3).collect();
     lat.sort_by(|a, b| a.total_cmp(b));
+    let mut blt: Vec<f64> = outs.iter().map(|x| x.built.as_secs_f64() * 1e3).collect();
+    blt.sort_by(|a, b| a.total_cmp(b));
     LevelResult {
         scenario: o.scenario,
         writers: o.writers,
@@ -574,6 +587,7 @@ pub async fn run_level(c: &TestCluster, o: &LevelOpts, backend: &str) -> LevelRe
         p95_ms: pct(&lat, 95.0),
         p99_ms: pct(&lat, 99.0),
         max_ms: lat.last().copied().unwrap_or(0.0),
+        build_p50_ms: pct(&blt, 50.0),
         ref_advances: advanced,
         lost,
         duplicates,

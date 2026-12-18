@@ -25,14 +25,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 use tokio_postgres::{NoTls, Row};
 use txn::{
-    MAX_ATTEMPTS, Params, TxErr, backoff, begin, execute, is_schema_too_new, is_unique_violation,
-    query, query_implicit,
+    MAX_ATTEMPTS, Params, TxErr, backoff, begin, corrupt, execute, execute_rows, is_schema_too_new,
+    is_unique_violation, query, query_implicit, query_rows,
 };
 
 /// Rows per multi-row `INSERT ... SELECT FROM UNNEST(...)` statement.
 const BATCH_ROWS: usize = 1000;
 /// Pool size used by [`CrdbMetaStore::connect_fresh_for_tests`].
-const TEST_POOL_SIZE: usize = 32;
+const TEST_POOL_SIZE: usize = 128;
 /// Repository name used by [`CrdbMetaStore::connect_fresh_for_tests`] (as `MemOptions`).
 const TEST_REPO_NAME: &str = "test";
 /// Session option set on every metadata connection (see `from_pg_config`). The variable
@@ -87,9 +87,11 @@ const MAX_AUDIT_SEQ: &str = "SELECT max(seq) FROM audit_log WHERE repo_id = $1";
 const UPSERT_AUDIT_SEQ: &str =
     "UPSERT INTO counters (repo_id, name, value) VALUES ($1, 'audit_seq', $2)";
 const INSERT_AUDIT: &str = "INSERT INTO audit_log (repo_id, seq, at, actor, action, target, \
-     reason, detail) SELECT $1, u.s, u.a, u.ac, u.an, u.t, u.r, u.d FROM UNNEST($2::INT8[], \
-     $3::TIMESTAMPTZ[], $4::STRING[], $5::STRING[], $6::STRING[], $7::STRING[], $8::STRING[]) \
-     AS u(s, a, ac, an, t, r, d)";
+     reason, detail, hash) SELECT $1, u.s, u.a, u.ac, u.an, u.t, u.r, u.d, u.h FROM \
+     UNNEST($2::INT8[], $3::TIMESTAMPTZ[], $4::STRING[], $5::STRING[], $6::STRING[], \
+     $7::STRING[], $8::STRING[], $9::BYTES[]) AS u(s, a, ac, an, t, r, d, h)";
+/// The chain hash of the row the next audit row follows.
+const AUDIT_PREV_HASH: &str = "SELECT hash FROM audit_log WHERE repo_id = $1 AND seq = $2";
 
 /// Shared state behind the store handle.
 struct Inner {
@@ -178,16 +180,35 @@ impl DerivedCols {
     }
 }
 
+/// `VALUES ($1, ($2::T2[])[1], ...), ...` for `n` rows whose columns arrive as one array
+/// parameter each (`$2` onward), with `$1` (the repo id) leading every row.
+///
+/// Used instead of `SELECT ... FROM UNNEST(...)`: with UNNEST the optimizer checks
+/// `ON CONFLICT` with a hash anti-join that scans the repository's whole key range whenever
+/// table statistics are stale (a new or fast-growing repository), so each small insert read
+/// every row (measured: 1,544 rows read for a 3-row insert, 25 ms). A VALUES source gets a
+/// lookup anti-join, O(rows inserted).
+fn indexed_values(types: &[&str], n: usize) -> String {
+    let mut out = String::from("VALUES ");
+    for i in 1..=n {
+        if i > 1 {
+            out.push_str(", ");
+        }
+        out.push_str("($1");
+        for (j, t) in types.iter().enumerate() {
+            out.push_str(&format!(", (${}::{t}[])[{i}]", j + 2));
+        }
+        out.push(')');
+    }
+    out
+}
+
 /// `INSERT INTO derived ... ON CONFLICT DO NOTHING` for every row, in batches.
 async fn insert_derived(
     tx: &deadpool_postgres::Transaction<'_>,
     rid: i64,
     cols: &DerivedCols,
 ) -> std::result::Result<(), TxErr> {
-    const SQL: &str = "INSERT INTO derived (repo_id, type, type_version, key, value, storage_key, \
-         source_object, at) SELECT $1, u.t, u.v, u.k, u.val, u.sk, u.src, u.a FROM \
-         UNNEST($2::STRING[], $3::INT8[], $4::BYTES[], $5::BYTES[], $6::STRING[], $7::BYTES[], \
-         $8::TIMESTAMPTZ[]) AS u(t, v, k, val, sk, src, a) ON CONFLICT DO NOTHING";
     let mut start = 0;
     while start < cols.len() {
         let end = (start + BATCH_ROWS).min(cols.len());
@@ -202,7 +223,29 @@ async fn insert_derived(
             &cols.sources[start..end],
             &cols.ats[start..end],
         );
-        execute(tx, SQL, &[&rid, &t, &v, &k, &val, &sk, &src, &a]).await?;
+        let sql = format!(
+            "INSERT INTO derived (repo_id, type, type_version, key, value, storage_key, \
+             source_object, at) {} ON CONFLICT DO NOTHING",
+            indexed_values(
+                &[
+                    "STRING",
+                    "INT8",
+                    "BYTES",
+                    "BYTES",
+                    "STRING",
+                    "BYTES",
+                    "TIMESTAMPTZ"
+                ],
+                end - start
+            )
+        );
+        execute_rows(
+            tx,
+            &sql,
+            end - start,
+            &[&rid, &t, &v, &k, &val, &sk, &src, &a],
+        )
+        .await?;
         start = end;
     }
     Ok(())
@@ -237,6 +280,28 @@ async fn insert_audits(
         .checked_add(n)
         .ok_or_else(|| unavailable(format!("audit sequence exhausted at {last}")))?;
     execute(tx, UPSERT_AUDIT_SEQ, &[&rid, &next]).await?;
+    // The predecessor's hash, read in this SERIALIZABLE transaction after locking the
+    // counter, so concurrent appends chain in commit order. A legacy predecessor (no hash)
+    // starts the chain from zero.
+    let mut prev = [0u8; 32];
+    if last > 0
+        && let Some(r) = query(tx, AUDIT_PREV_HASH, &[&rid, &last]).await?.first()
+        && let Some(h) = col::<Option<Vec<u8>>>(r, 0)?
+        && let Ok(h) = <[u8; 32]>::try_from(h.as_slice())
+    {
+        prev = h;
+    }
+    // Hash and store times at the store's microsecond precision, so the stored row hashes
+    // to the stored hash.
+    let rows: Vec<AuditRow> = rows
+        .iter()
+        .map(|a| AuditRow {
+            at: truncate_micros(a.at),
+            ..a.clone()
+        })
+        .collect();
+    let first = u64::try_from(last + 1).map_err(|_| unavailable("negative audit sequence"))?;
+    let chained = scion_store::chain_rows(prev, first, &rows);
     let seqs: Vec<i64> = (last + 1..=next).collect();
     let ats: Vec<SystemTime> = rows.iter().map(|a| a.at).collect();
     let actors: Vec<&str> = rows.iter().map(|a| a.actor.as_str()).collect();
@@ -244,15 +309,27 @@ async fn insert_audits(
     let targets: Vec<&str> = rows.iter().map(|a| a.target.as_str()).collect();
     let reasons: Vec<&str> = rows.iter().map(|a| a.reason.as_str()).collect();
     let details: Vec<&str> = rows.iter().map(|a| a.detail.as_str()).collect();
+    let hashes: Vec<&[u8]> = chained
+        .iter()
+        .map(|c| c.hash.as_ref().map_or(&[][..], |h| &h[..]))
+        .collect();
     execute(
         tx,
         INSERT_AUDIT,
         &[
-            &rid, &seqs, &ats, &actors, &actions, &targets, &reasons, &details,
+            &rid, &seqs, &ats, &actors, &actions, &targets, &reasons, &details, &hashes,
         ],
     )
     .await?;
     Ok(())
+}
+
+/// `t` truncated to whole microseconds (TIMESTAMPTZ precision).
+fn truncate_micros(t: SystemTime) -> SystemTime {
+    match t.duration_since(std::time::UNIX_EPOCH) {
+        Ok(d) => std::time::UNIX_EPOCH + Duration::from_micros(d.as_micros() as u64),
+        Err(_) => t,
+    }
 }
 
 /// [`insert_audits`] for one row.
@@ -641,14 +718,27 @@ impl MetaStore for CrdbMetaStore {
                 while start < n {
                     let end = (start + BATCH_ROWS).min(n);
                     let r = start..end;
-                    let rows = query(
-                        &tx,
+                    let sql = format!(
                         "INSERT INTO objects (repo_id, object_id, kind, size, stored_size, \
-                         inline_data, state, created_at) \
-                         SELECT $1, u.id, u.k, u.s, u.st, u.i, u.state, u.at FROM UNNEST(\
-                         $2::BYTES[], $3::INT2[], $4::INT8[], $5::INT8[], $6::BYTES[], \
-                         $7::STRING[], $8::TIMESTAMPTZ[]) AS u(id, k, s, st, i, state, at) \
+                         inline_data, state, created_at) {} \
                          ON CONFLICT (repo_id, object_id) DO NOTHING RETURNING object_id",
+                        indexed_values(
+                            &[
+                                "BYTES",
+                                "INT2",
+                                "INT8",
+                                "INT8",
+                                "BYTES",
+                                "STRING",
+                                "TIMESTAMPTZ"
+                            ],
+                            end - start
+                        )
+                    );
+                    let rows = query_rows(
+                        &tx,
+                        &sql,
+                        end - start,
                         &[
                             &rid,
                             &&ids[r.clone()],
@@ -967,14 +1057,12 @@ impl MetaStore for CrdbMetaStore {
                     &p_firsts[start..end],
                     &p_ats[start..end],
                 );
-                execute(
-                    &tx,
+                let sql = format!(
                     "INSERT INTO object_paths (repo_id, object_id, path, first_changeset, at) \
-                     SELECT $1, u.o, u.p, u.f, u.a FROM UNNEST($2::BYTES[], $3::BYTES[], \
-                     $4::BYTES[], $5::TIMESTAMPTZ[]) AS u(o, p, f, a) ON CONFLICT DO NOTHING",
-                    &[&rid, &o, &p, &f, &a],
-                )
-                .await?;
+                     {} ON CONFLICT DO NOTHING",
+                    indexed_values(&["BYTES", "BYTES", "BYTES", "TIMESTAMPTZ"], end - start)
+                );
+                execute_rows(&tx, &sql, end - start, &[&rid, &o, &p, &f, &a]).await?;
                 start = end;
             }
             insert_derived(&tx, rid, derived).await?;
@@ -1090,14 +1178,12 @@ impl MetaStore for CrdbMetaStore {
                     &p_firsts[start..end],
                     &p_ats[start..end],
                 );
-                execute(
-                    &tx,
+                let sql = format!(
                     "INSERT INTO object_paths (repo_id, object_id, path, first_changeset, at) \
-                     SELECT $1, u.o, u.p, u.f, u.a FROM UNNEST($2::BYTES[], $3::BYTES[], \
-                     $4::BYTES[], $5::TIMESTAMPTZ[]) AS u(o, p, f, a) ON CONFLICT DO NOTHING",
-                    &[&rid, &o, &p, &f, &a],
-                )
-                .await?;
+                     {} ON CONFLICT DO NOTHING",
+                    indexed_values(&["BYTES", "BYTES", "BYTES", "TIMESTAMPTZ"], end - start)
+                );
+                execute_rows(&tx, &sql, end - start, &[&rid, &o, &p, &f, &a]).await?;
                 start = end;
             }
             insert_derived(&tx, rid, derived).await?;
@@ -1712,6 +1798,34 @@ impl MetaStore for CrdbMetaStore {
         let mut out = rows.iter().map(audit_row).collect::<Result<Vec<_>>>()?;
         out.reverse();
         Ok(out)
+    }
+
+    async fn audit_chain(&self, after_seq: u64, limit: usize) -> Result<Vec<ChainedAudit>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let rid = self.rid();
+        let lim = codec::limit(limit);
+        let after = i64::try_from(after_seq).unwrap_or(i64::MAX);
+        let rows = self
+            .read_strong(
+                "audit_chain",
+                "SELECT at, actor, action, target, reason, detail, seq, hash FROM audit_log \
+                 WHERE repo_id = $1 AND seq > $2 ORDER BY seq LIMIT $3",
+                &[&rid, &after, &lim],
+            )
+            .await?;
+        rows.iter()
+            .map(|r| {
+                let seq: i64 = col(r, 6)?;
+                let hash: Option<Vec<u8>> = col(r, 7)?;
+                Ok(ChainedAudit {
+                    seq: u64::try_from(seq).map_err(|_| corrupt("negative audit seq"))?,
+                    row: audit_row(r)?,
+                    hash: hash.and_then(|h| <[u8; 32]>::try_from(h.as_slice()).ok()),
+                })
+            })
+            .collect()
     }
 }
 

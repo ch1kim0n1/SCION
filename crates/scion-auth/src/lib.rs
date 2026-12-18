@@ -3,6 +3,7 @@
 //! and the GitHub device flow.
 #![warn(missing_docs)]
 
+pub mod attest;
 pub mod device_flow;
 
 mod github;

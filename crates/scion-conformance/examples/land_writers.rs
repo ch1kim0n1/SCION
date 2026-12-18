@@ -137,13 +137,14 @@ async fn main() -> Result<()> {
             )
             .await;
             eprintln!(
-                "{:<12} {:>5} writers: {:>5} acked, {:>8.1} lands/s, p50 {:>8.1} ms, p99 {:>8.1} ms, \
+                "{:<12} {:>5} writers: {:>5} acked, {:>8.1} lands/s, p50 {:>8.1} ms (build {:>7.1}), p99 {:>8.1} ms, \
                  retries {}, conflicts {}, dropped {}, lost {}, duplicates {}",
                 scenario.as_str(),
                 n,
                 r.acknowledged,
                 r.throughput,
                 r.p50_ms,
+                r.build_p50_ms,
                 r.p99_ms,
                 r.retries,
                 r.conflicts,

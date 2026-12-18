@@ -59,6 +59,7 @@ async fn report(
             check: check.into(),
             passed,
             detail: format!("https://ci.example/{check}"),
+            signature: Vec::new(),
         })
         .await
         .map(|_| ())
@@ -380,6 +381,7 @@ async fn revoked_reporters_and_bypasses_are_rejected_and_ungated_refs_are_unchan
             check: "ci/test".into(),
             passed: true,
             detail: String::new(),
+            signature: Vec::new(),
         })
         .await
         .unwrap_err();
@@ -502,5 +504,144 @@ async fn review_command_reports_and_records_evidence() {
         r.text().contains("not gated") || r.code != 0,
         "{}",
         r.text()
+    );
+}
+
+/// Signed check attestations: with `reporter_keys` on the gate, an authorized reporter's
+/// unsigned or forged result is refused, a result signed by `scion review --sign-key` counts,
+/// and rotating the key in policy invalidates evidence signed with the old key.
+#[tokio::test]
+async fn signed_check_attestations_are_required_and_reverified() {
+    use base64::Engine as _;
+    let h = Harness::start(false).await;
+    let seed = [42u8; 32];
+    let key_file = h.path("ci.key");
+    std::fs::write(&key_file, hex::encode(seed)).unwrap();
+    // TOML tables must precede [admin]: append reporter_keys right after [refs.main].
+    let with_keys = |key: [u8; 32]| {
+        let b64 =
+            base64::engine::general_purpose::STANDARD.encode(scion_auth::attest::public_key(&key));
+        GATED_ACL.replace(
+            "\n[admin]\n",
+            &format!("\n[refs.main.reporter_keys]\n\"service:ci\" = \"{b64}\"\n\n[admin]\n"),
+        )
+    };
+    h.cluster.set_policy(&with_keys(seed)).unwrap();
+
+    let env = h.env_as("alice");
+    let wc = h.path("wc");
+    let wcs = wc.to_str().unwrap();
+    assert_eq!(scion(&env, &["checkout", "main", wcs]).await.code, 0);
+    std::fs::write(wc.join("signed.txt"), b"v1\n").unwrap();
+    let c = scion(&env, &["-C", wcs, "--json", "commit", "-m", "signed"]).await;
+    assert_eq!(c.code, 0, "{}", c.stderr);
+    let head = ObjectId::parse_text(c.json()["data"]["changeset"].as_str().unwrap()).unwrap();
+
+    let ci = client(&h, &svc("ci")).await;
+    // Unsigned: refused even from an authorized reporter.
+    assert_eq!(
+        report(&ci, &head, "ci/test", true).await,
+        Err(ErrorCode::PermissionDenied)
+    );
+    // Forged: signed by a different key.
+    let forged = scion_auth::attest::sign(
+        &[1u8; 32],
+        &scion_core::attest::check_attestation(
+            "test",
+            "main",
+            &head.to_text(),
+            "ci/test",
+            true,
+            "",
+        ),
+    );
+    let r = ci
+        .write()
+        .record_check(v1::RecordCheckRequest {
+            r#ref: "main".into(),
+            revision: head.as_bytes().to_vec(),
+            check: "ci/test".into(),
+            passed: true,
+            detail: String::new(),
+            signature: forged.to_vec(),
+        })
+        .await;
+    assert_eq!(
+        error_from_status(&r.unwrap_err()).code,
+        ErrorCode::PermissionDenied
+    );
+    // A signature over different content (passed=false signed, passed=true sent) is refused.
+    let flipped = scion_auth::attest::sign(
+        &seed,
+        &scion_core::attest::check_attestation(
+            "test",
+            "main",
+            &head.to_text(),
+            "ci/test",
+            false,
+            "",
+        ),
+    );
+    let r = ci
+        .write()
+        .record_check(v1::RecordCheckRequest {
+            r#ref: "main".into(),
+            revision: head.as_bytes().to_vec(),
+            check: "ci/test".into(),
+            passed: true,
+            detail: String::new(),
+            signature: flipped.to_vec(),
+        })
+        .await;
+    assert!(r.is_err());
+
+    // The CI worker signs through the CLI.
+    let mut ci_env = h.env_anon();
+    ci_env
+        .0
+        .insert("SCION_TOKEN".into(), h.cluster.token_for(&svc("ci")));
+    let ks = key_file.to_str().unwrap();
+    for check in ["ci/test", "ci/lint"] {
+        let o = scion(
+            &ci_env,
+            &[
+                "review",
+                &head.to_text(),
+                "--check",
+                check,
+                "--passed",
+                "--detail",
+                "https://ci.example/run/1",
+                "--sign-key",
+                ks,
+                "--repo",
+                "test",
+            ],
+        )
+        .await;
+        assert_eq!(o.code, 0, "{}", o.stderr);
+    }
+    approve(&client(&h, &TestCluster::gh("bob")).await, &head, true)
+        .await
+        .unwrap();
+    let alice = client(&h, &TestCluster::gh("alice")).await;
+    let g = gate(&alice, &head).await;
+    assert!(g.satisfied, "{:?}", g.problems);
+
+    // Key rotation: evidence signed with the old key no longer counts.
+    h.cluster.set_policy(&with_keys([9u8; 32])).unwrap();
+    let g = gate(&alice, &head).await;
+    assert!(!g.satisfied);
+    assert!(
+        g.problems
+            .iter()
+            .any(|p| p.contains("no result from an authorized reporter")),
+        "{:?}",
+        g.problems
+    );
+    assert!(
+        land(&alice, "main", &head)
+            .await
+            .is_err_and(|e| is_gate_denial(&e))
     );
 }

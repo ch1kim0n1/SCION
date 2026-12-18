@@ -139,6 +139,7 @@ refs = ["github:admin"]
                     check: check.into(),
                     passed: true,
                     detail: String::new(),
+                    signature: Vec::new(),
                 })
                 .await
                 .unwrap();

@@ -4042,12 +4042,14 @@ dependencies = [
 name = "scion-agents"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "blake3",
  "futures",
  "parking_lot",
  "rand 0.9.5",
  "scion-conformance",
  "scion-core",
+ "scion-merge",
  "scion-object",
  "scion-proto",
  "scion-server",
@@ -4116,9 +4118,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "assert_cmd",
+ "base64 0.22.1",
  "bytes",
  "clap",
  "futures",
+ "hex",
  "humantime",
  "jsonschema",
  "schemars",
@@ -4392,6 +4396,7 @@ name = "scion-policy"
 version = "0.1.0"
 dependencies = [
  "arc-swap",
+ "base64 0.22.1",
  "blake3",
  "notify",
  "parking_lot",

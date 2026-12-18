@@ -1,0 +1,62 @@
+# Three-node CockroachDB cluster plus MinIO for high-availability tests and soaks
+# (PRODUCTION_READINESS P-HA-2; docs/operations/ha-drills.md).
+#
+#   docker compose -f docker/compose.ha.yml up -d --wait
+#   export SCION_TEST_CRDB_URL='postgresql://root@localhost:26261,localhost:26262,localhost:26263/defaultdb?sslmode=disable'
+#   export SCION_TEST_S3_ENDPOINT=http://localhost:9010 SCION_TEST_S3_ACCESS_KEY=minioadmin \
+#          SCION_TEST_S3_SECRET_KEY=minioadmin SCION_TEST_S3_BUCKET=scion-test SCION_TEST_S3_REGION=us-east-1
+#   docker compose -f docker/compose.ha.yml down -v
+#
+# Ranges are replicated three ways (the default), so the cluster keeps serving with any one
+# node down. Memory is capped per node so the stack fits a 6 GiB VM; this is a test topology,
+# not a sizing recommendation.
+name: scion-ha
+
+x-roach: &roach
+  image: cockroachdb/cockroach:v24.3.5
+  healthcheck:
+    test: ["CMD", "curl", "-fsS", "http://localhost:8080/health?ready=1"]
+    interval: 2s
+    timeout: 5s
+    retries: 90
+
+services:
+  roach1:
+    <<: *roach
+    hostname: roach1
+    command: start --insecure --join=roach1,roach2,roach3 --cache=256MiB --max-sql-memory=256MiB --advertise-addr=roach1
+    ports: ["26261:26257"]
+  roach2:
+    <<: *roach
+    hostname: roach2
+    command: start --insecure --join=roach1,roach2,roach3 --cache=256MiB --max-sql-memory=256MiB --advertise-addr=roach2
+    ports: ["26262:26257"]
+  roach3:
+    <<: *roach
+    hostname: roach3
+    command: start --insecure --join=roach1,roach2,roach3 --cache=256MiB --max-sql-memory=256MiB --advertise-addr=roach3
+    ports: ["26263:26257"]
+  init:
+    image: cockroachdb/cockroach:v24.3.5
+    depends_on: [roach1, roach2, roach3]
+    restart: "no"
+    entrypoint: ["/bin/sh", "-c"]
+    # `init` fails harmlessly when the cluster is already initialized (a restart).
+    command:
+      - "for i in $(seq 1 60); do ./cockroach init --insecure --host=roach1 && exit 0; ./cockroach sql --insecure --host=roach1 -e 'SELECT 1' >/dev/null 2>&1 && exit 0; sleep 2; done; exit 1"
+
+  minio:
+    image: bitnamilegacy/minio:2025.7.23-debian-12-r5
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+      MINIO_DEFAULT_BUCKETS: scion-test
+      MINIO_API_PORT_NUMBER: "9000"
+      MINIO_CONSOLE_PORT_NUMBER: "9001"
+    ports:
+      - "9010:9000"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:9000/minio/health/ready"]
+      interval: 2s
+      timeout: 5s
+      retries: 60

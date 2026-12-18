@@ -135,6 +135,7 @@ async fn run(scoped: bool, reuse: bool) -> (usize, usize) {
                             check: name.clone(),
                             passed: true,
                             detail: String::new(),
+                            signature: Vec::new(),
                         })
                         .await
                         .unwrap();
@@ -270,6 +271,7 @@ refs = ["github:admin"]
                     check: check.into(),
                     passed: true,
                     detail: String::new(),
+                    signature: Vec::new(),
                 })
                 .await
                 .unwrap();
